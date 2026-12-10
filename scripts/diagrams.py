@@ -264,7 +264,94 @@ def loop(L):
     return W, H, svg(W, H, L["title"], chr(10).join(b))
 
 
+MONO = "ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace"
+
+
+def mono(x, y, s, cls="fg", size=11.5):
+    return f'<text x="{x}" y="{y}" class="{cls}" font-size="{size}" font-family="{MONO}">{esc(s)}</text>'
+
+
+def request(L):
+    W, H = 800, 616
+    A, ax = L["ann"], 560
+    b = [t(24, 30, L["title"], "mu", 14)]
+
+    def note(y, arr, bp=False):
+        if bp:
+            b.append(diamond(ax + 5, y - 4))
+        b.append(t(ax + (16 if bp else 0), y, arr[0], "mu", 12))
+        if len(arr) > 1:
+            b.append(lines(ax, y + 16, arr[1:], "mu", 12, 16))
+
+    b.append(box(24, 44, 516, 32, "acb"))
+    b.append(t(40, 65, L["sys"], "fg", 13, 600))
+    b.append(diamond(526, 60))
+    note(59, A["sys"], True)
+    b.append(box(24, 84, 516, 58, "acb"))
+    b.append(t(40, 103, L["open"][0], "fg", 13, 600))
+    b.append(mono(40, 121, L["open"][1], "mu"))
+    b.append(mono(40, 136, L["open"][2], "mu"))
+    note(103, A["open"])
+    b.append(box(24, 150, 516, 308, "bx"))
+    b.append(t(40, 171, L["notes"], "fg", 13, 600))
+    note(171, A["notes"])
+    ix, iw = 40, 484
+    b.append(box(ix, 182, iw, 28, "acb", 4))
+    b.append(t(ix + 12, 200, L["header"], "fg", 12))
+    note(200, A["header"])
+    for (y, h, cls), (tag, body), key in zip([(216, 62, "acb"), (284, 82, "wrb")], L["segs"], ["seg1", "seg2"]):
+        b.append(box(ix, y, iw, h, cls, 4))
+        b.append(mono(ix + 12, y + 19, tag))
+        b.append(lines(ix + 12, y + 37, body, "mu", 12, 16))
+        note(y + 19, A[key])
+    b.append(t(ix + 12, 357, L["shortened"], "wr", 11.5))
+    b.append(diamond(ix + iw - 14, 353))
+    note(357, A["bp"], True)
+    b.append(box(ix, 372, iw, 78, "wrb", 4))
+    b.append(mono(ix + 12, 391, "<task-card>"))
+    b.append(lines(ix + 12, 409, L["card"], "mu", 12, 16))
+    note(391, A["card"])
+    b.append(box(24, 466, 516, 76, "wrb"))
+    b.append(t(40, 486, L["recent"], "fg", 13, 600))
+    for i, s in enumerate(L["chips"]):
+        x = 40 + i * 118
+        b.append(box(x, 496, 110, 22, "bx", 4))
+        b.append(t(x + 55, 511, s, "fg", 11.5, None, "middle"))
+    b.append(t(40, 535, L["numbers"], "mu", 11.5))
+    note(486, A["recent"])
+    for x, (kind, s) in zip([24, 290, 556], L["legend"]):
+        if kind == "bp":
+            b.append(diamond(x + 7, 570))
+        else:
+            b.append(box(x, 563, 14, 14, kind, 3))
+        b.append(t(x + 22, 574, s, "mu", 12))
+    b.append(t(24, 600, L["foot"], "mu", 12))
+    return W, H, svg(W, H, L["title"], "\n".join(b))
+
+
 EN = {
+    "request": {
+        "title": "What a compacted request looks like",
+        "sys": "System prompt + tools",
+        "open": ["Fixed opening: one user and one assistant message", 'user: "(Earlier history of this session was compacted; …)"', 'assistant: "OK."'],
+        "notes": "Notes message: header, segments, task card",
+        "header": "Header: #n is a message number; recall fetches the originals",
+        "segs": [('<history-segment id="1" covers="#1-#40">', ["- #2 user: asks for suggestions on the README", "- #5 assistant: proposes seven changes; #6 user picks four"]),
+                 ('<history-segment id="2" covers="#41-#83">', ["- #61 user: wants a comparison with similar extensions", "- #78 assistant: measures the prompt each one adds"])],
+        "shortened": "[Seen only shortened; recall before relying on details: #57, #60–#62]",
+        "card": ["### Goals and constraints   ### Decisions   ### Progress", "### Next steps and to-dos   ### Key files",
+                 "+ ### In-progress user request (verbatim), only after a split turn"],
+        "recent": "Recent original messages, verbatim (about keepRecentTokens)",
+        "chips": ["#84 user", "#85 assistant", "#86 tool result", "#87 assistant"],
+        "numbers": "#n is a message's position on the branch; the notes and recall use it",
+        "ann": {"sys": ["Breakpoint: proxy", "About 10K"], "open": ["About 20 tokens", "Never changes"], "notes": ["Segments: at most 15K in total"],
+                "header": ["Fixed text"], "seg1": ["Earlier segments stay", "byte-identical"],
+                "seg2": ["New segment, appended last", "Shortened messages are listed;", "recall fetches their originals"],
+                "bp": ["Breakpoint: extension"], "card": ["At most about 1.5K", "Rewritten every compaction;", "last, so earlier cache stays"],
+                "recent": ["About 5K by default"]},
+        "legend": [("acb", "Read from cache: unchanged prefix"), ("wrb", "Written to cache: new or rewritten"), ("bp", "Cache breakpoint")],
+        "foot": "Budget (defaults): system prompt ~10K + segments ≤15K + task card ≤1.5K + recent ~5K ≈ 32K",
+    },
     "how": {
         "title": "How a compaction happens",
         "steps": [
@@ -359,6 +446,28 @@ EN = {
 }
 
 ZH = {
+    "request": {
+        "title": "压缩后的请求长什么样",
+        "sys": "系统提示 + 工具",
+        "open": ["固定开场：一条 user 消息和一条 assistant 消息", 'user: "(Earlier history of this session was compacted; …)"', 'assistant: "OK."'],
+        "notes": "笔记消息：开头说明、分段、任务卡",
+        "header": "开头说明：#n 是消息编号；用 recall 取回原文",
+        "segs": [('<history-segment id="1" covers="#1-#40">', ["- #2 user：请求为 README 提建议", "- #5 assistant：提出 7 条修改；#6 user 选了其中 4 条"]),
+                 ('<history-segment id="2" covers="#41-#83">', ["- #61 user：要和同类扩展做功能对比", "- #78 assistant：测量每个扩展每次请求多带的提示"])],
+        "shortened": "[Seen only shortened; recall before relying on details: #57, #60–#62]",
+        "card": ["### Goals and constraints   ### Decisions   ### Progress", "### Next steps and to-dos   ### Key files",
+                 "+ ### In-progress user request (verbatim)：只在轮内切开后出现"],
+        "recent": "最近的原始消息，原样保留（约 keepRecentTokens）",
+        "chips": ["#84 user", "#85 assistant", "#86 tool result", "#87 assistant"],
+        "numbers": "#n 是消息在当前分支上的位置；笔记和 recall 用同一套编号",
+        "ann": {"sys": ["断点：代理设置", "约 10K"], "open": ["约 20 token", "始终不变"], "notes": ["分段合计最多 15K"],
+                "header": ["固定文字"], "seg1": ["之前的分段", "逐字节不变"],
+                "seg2": ["新分段追加在最后", "缩短过的消息列在末尾，", "recall 可取回原文"],
+                "bp": ["断点：扩展设置"], "card": ["最多约 1.5K", "每次压缩都重写；", "放在最后，不影响前面的缓存"],
+                "recent": ["默认约 5K"]},
+        "legend": [("acb", "从缓存读：前缀不变"), ("wrb", "写入缓存：新增或重写"), ("bp", "缓存断点")],
+        "foot": "预算（默认值）：系统提示约 10K + 分段 ≤ 15K + 任务卡 ≤ 1.5K + 最近消息约 5K ≈ 32K",
+    },
     "how": {
         "title": "一次压缩是怎么发生的",
         "steps": [
@@ -454,7 +563,8 @@ ZH = {
 
 for suffix, L in [("", EN), (".zh-CN", ZH)]:
     for name, key, fn in [("how-it-works", "how", how), ("cache", "cache", cache), ("features", "features", features), ("flow", "flow", flow),
-                           ("levels", "levels", levels), ("cut", "cut", cut), ("thinking", "thinking", thinking), ("loop-guard", "loop", loop)]:
+                           ("levels", "levels", levels), ("cut", "cut", cut), ("thinking", "thinking", thinking), ("loop-guard", "loop", loop),
+                           ("request", "request", request)]:
         w, h, s = fn(L[key])
         fname = f"{name}{suffix}.svg"
         (OUT / fname).write_text(s, encoding="utf-8", newline="\n")

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="616" viewBox="0 0 800 616" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>What a compacted request looks like</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+.er{fill:#cf222e}.erb{fill:#ffebe9;stroke:#cf222e}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}
+.er{fill:#f85149}.erb{fill:#3a1418;stroke:#f85149}}
+</style>
+<text x="24" y="30" class="mu" font-size="14">What a compacted request looks like</text>
+<rect x="24" y="44" width="516" height="32" rx="6" class="acb" stroke-width="1.2"/>
+<text x="40" y="65" class="fg" font-size="13" font-weight="600">System prompt + tools</text>
+<path d="M526,55 L531,60 L526,65 L521,60 Z" class="bl"/>
+<path d="M565,50 L570,55 L565,60 L560,55 Z" class="bl"/>
+<text x="576" y="59" class="mu" font-size="12">Breakpoint: proxy</text>
+<text x="560" y="75" class="mu" font-size="12">About 10K</text>
+<rect x="24" y="84" width="516" height="58" rx="6" class="acb" stroke-width="1.2"/>
+<text x="40" y="103" class="fg" font-size="13" font-weight="600">Fixed opening: one user and one assistant message</text>
+<text x="40" y="121" class="mu" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace">user: "(Earlier history of this session was compacted; …)"</text>
+<text x="40" y="136" class="mu" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace">assistant: "OK."</text>
+<text x="560" y="103" class="mu" font-size="12">About 20 tokens</text>
+<text x="560" y="119" class="mu" font-size="12">Never changes</text>
+<rect x="24" y="150" width="516" height="308" rx="6" class="bx" stroke-width="1.2"/>
+<text x="40" y="171" class="fg" font-size="13" font-weight="600">Notes message: header, segments, task card</text>
+<text x="560" y="171" class="mu" font-size="12">Segments: at most 15K in total</text>
+<rect x="40" y="182" width="484" height="28" rx="4" class="acb" stroke-width="1.2"/>
+<text x="52" y="200" class="fg" font-size="12">Header: #n is a message number; recall fetches the originals</text>
+<text x="560" y="200" class="mu" font-size="12">Fixed text</text>
+<rect x="40" y="216" width="484" height="62" rx="4" class="acb" stroke-width="1.2"/>
+<text x="52" y="235" class="fg" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace">&lt;history-segment id="1" covers="#1-#40"&gt;</text>
+<text x="52" y="253" class="mu" font-size="12">- #2 user: asks for suggestions on the README</text><text x="52" y="269" class="mu" font-size="12">- #5 assistant: proposes seven changes; #6 user picks four</text>
+<text x="560" y="235" class="mu" font-size="12">Earlier segments stay</text>
+<text x="560" y="251" class="mu" font-size="12">byte-identical</text>
+<rect x="40" y="284" width="484" height="82" rx="4" class="wrb" stroke-width="1.2"/>
+<text x="52" y="303" class="fg" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace">&lt;history-segment id="2" covers="#41-#83"&gt;</text>
+<text x="52" y="321" class="mu" font-size="12">- #61 user: wants a comparison with similar extensions</text><text x="52" y="337" class="mu" font-size="12">- #78 assistant: measures the prompt each one adds</text>
+<text x="560" y="303" class="mu" font-size="12">New segment, appended last</text>
+<text x="560" y="319" class="mu" font-size="12">Shortened messages are listed;</text><text x="560" y="335" class="mu" font-size="12">recall fetches their originals</text>
+<text x="52" y="357" class="wr" font-size="11.5">[Seen only shortened; recall before relying on details: #57, #60–#62]</text>
+<path d="M510,348 L515,353 L510,358 L505,353 Z" class="bl"/>
+<path d="M565,348 L570,353 L565,358 L560,353 Z" class="bl"/>
+<text x="576" y="357" class="mu" font-size="12">Breakpoint: extension</text>
+<rect x="40" y="372" width="484" height="78" rx="4" class="wrb" stroke-width="1.2"/>
+<text x="52" y="391" class="fg" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace">&lt;task-card&gt;</text>
+<text x="52" y="409" class="mu" font-size="12">### Goals and constraints   ### Decisions   ### Progress</text><text x="52" y="425" class="mu" font-size="12">### Next steps and to-dos   ### Key files</text><text x="52" y="441" class="mu" font-size="12">+ ### In-progress user request (verbatim), only after a split turn</text>
+<text x="560" y="391" class="mu" font-size="12">At most about 1.5K</text>
+<text x="560" y="407" class="mu" font-size="12">Rewritten every compaction;</text><text x="560" y="423" class="mu" font-size="12">last, so earlier cache stays</text>
+<rect x="24" y="466" width="516" height="76" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="40" y="486" class="fg" font-size="13" font-weight="600">Recent original messages, verbatim (about keepRecentTokens)</text>
+<rect x="40" y="496" width="110" height="22" rx="4" class="bx" stroke-width="1.2"/>
+<text x="95" y="511" class="fg" font-size="11.5" text-anchor="middle">#84 user</text>
+<rect x="158" y="496" width="110" height="22" rx="4" class="bx" stroke-width="1.2"/>
+<text x="213" y="511" class="fg" font-size="11.5" text-anchor="middle">#85 assistant</text>
+<rect x="276" y="496" width="110" height="22" rx="4" class="bx" stroke-width="1.2"/>
+<text x="331" y="511" class="fg" font-size="11.5" text-anchor="middle">#86 tool result</text>
+<rect x="394" y="496" width="110" height="22" rx="4" class="bx" stroke-width="1.2"/>
+<text x="449" y="511" class="fg" font-size="11.5" text-anchor="middle">#87 assistant</text>
+<text x="40" y="535" class="mu" font-size="11.5">#n is a message's position on the branch; the notes and recall use it</text>
+<text x="560" y="486" class="mu" font-size="12">About 5K by default</text>
+<rect x="24" y="563" width="14" height="14" rx="3" class="acb" stroke-width="1.2"/>
+<text x="46" y="574" class="mu" font-size="12">Read from cache: unchanged prefix</text>
+<rect x="290" y="563" width="14" height="14" rx="3" class="wrb" stroke-width="1.2"/>
+<text x="312" y="574" class="mu" font-size="12">Written to cache: new or rewritten</text>
+<path d="M563,565 L568,570 L563,575 L558,570 Z" class="bl"/>
+<text x="578" y="574" class="mu" font-size="12">Cache breakpoint</text>
+<text x="24" y="600" class="mu" font-size="12">Budget (defaults): system prompt ~10K + segments ≤15K + task card ≤1.5K + recent ~5K ≈ 32K</text>
+</svg>

@@ -40,20 +40,12 @@ All of these go through this extension's summary model. Details:
 
 ## What a compacted request looks like
 
-```
-[system prompt + tools]                    ← cache breakpoint set by the proxy
-[fixed opening] one user + one assistant   ← never changes
-[notes message] seg 1 | seg 2 | … | seg K | task card
-                                ↑ the extension sets a cache breakpoint at the end of seg K
-[recent original messages, about keepRecentTokens]
-```
-
-Budget (defaults): system prompt about 10K + notes ≤ 15K + task card ≤ 1.5K + recent messages about 5K ≈ 32K.
+<p align="center"><img src="../assets/request.svg" alt="A compacted request from top to bottom: system prompt and tools, a fixed opening, the notes message (header, append-only history segments whose items cite #n, a list of messages seen only shortened, the task card), then the recent original messages; colors show what is read from or written to cache" width="800"></p>
 
 Why most of it is read from cache:
 
-- **Segments are append-only.** Each compaction turns "the previously kept tail + history added since" into one new segment appended at the end. The system prompt and older segments stay byte-identical, so the next request reads them from cache; only the new segment, the task card, and the recent messages are written to cache.
-- **The task card comes last.** It holds goals and constraints, decisions, progress, next steps and to-dos, and key files (including skill, plan, or instruction files the work still follows, so they can be reread). It is rewritten on every compaction; being last, changing it does not affect the cache of earlier segments.
+- **Segments are append-only.** Each compaction turns "the previously kept tail + history added since" into one new segment at the end; everything before it stays byte-identical.
+- **The task card comes last.** It is rewritten on every compaction without touching the cache of earlier segments. Key files include skill, plan, or instruction files the work still follows, so they can be reread.
 - **A fixed opening comes first.** Some Claude proxies move Pi's system prompt after the content of the first user message. If the notes were the first message, every compaction would force the system prompt to be rewritten into cache, so a constant pair of opening messages (about 20 tokens) sits before the notes. Measured: cache hits on the first request after compaction rose from 26%–39% to 85%–88%; see [VERIFY.md](VERIFY.md).
 - **Merging is rare.** Once the segments total more than `mergeAtTokens`, all of them are merged into one (`mergeTargetTokens`). A merge rewrites all notes into cache.
 
