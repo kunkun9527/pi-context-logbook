@@ -1,0 +1,163 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+
+export type ThinkingMode = "compaction" | "turn" | "keep";
+export const THINKING_MODES: readonly ThinkingMode[] = ["compaction", "turn", "keep"];
+
+export interface BudgetConfig {
+  /** Compaction: everything except the loop guard (the recall tool stays available for existing notes). */
+  compaction: boolean;
+  /** Break loops of identical tool calls (src/loop-guard.ts). */
+  loopGuard: boolean;
+  /** Compact at idle once context usage reaches this many tokens. */
+  triggerTokens: number;
+  /** Compact during a run (between tool steps) once usage reaches this; also capped at 75% of the main model's window. */
+  hardTokens: number;
+  /** Compact after idleMinutes without activity (before the prompt cache expires). */
+  idleCompact: boolean;
+  idleMinutes: number;
+  /** Idle compaction only when usage is at least this. */
+  idleMinTokens: number;
+  /** Recent original history kept verbatim after a compaction. */
+  keepRecentTokens: number;
+  /** A background compaction that finishes with more than keepRecentTokens + this of messages after its cut
+   *  summarizes them in one more round before it is applied, so the kept tail stays small. */
+  carryTokens: number;
+  /** Target ceiling for one summary segment. */
+  segmentTokens: number;
+  /** Target ceiling for the task card. */
+  cardTokens: number;
+  /** Merge all segments into one once their total exceeds this. */
+  mergeAtTokens: number;
+  /** Target length of the merged segment. */
+  mergeTargetTokens: number;
+  /** Summary model: "main" (the session's main model) or "provider/id". */
+  model: string;
+  thinking: ThinkingMode;
+  /** Cache breakpoint on the last summary segment (Claude). */
+  cacheAnchor: boolean;
+}
+
+export const DEFAULT_CONFIG: Readonly<BudgetConfig> = Object.freeze({
+  compaction: true,
+  loopGuard: true,
+  triggerTokens: 200_000,
+  hardTokens: 500_000,
+  idleCompact: false,
+  idleMinutes: 29,
+  idleMinTokens: 60_000,
+  keepRecentTokens: 5_000,
+  carryTokens: 4_000,
+  segmentTokens: 3_000,
+  cardTokens: 1_500,
+  mergeAtTokens: 15_000,
+  mergeTargetTokens: 6_000,
+  model: "main",
+  thinking: "compaction",
+  cacheAnchor: true,
+});
+
+/** Valid range per numeric field (inclusive). */
+export const NUMBER_RANGES: Readonly<Record<string, readonly [number, number]>> = Object.freeze({
+  triggerTokens: [20_000, 2_000_000],
+  hardTokens: [20_000, 2_000_000],
+  idleMinutes: [1, 240],
+  idleMinTokens: [10_000, 2_000_000],
+  keepRecentTokens: [2_000, 200_000],
+  carryTokens: [1_000, 100_000],
+  segmentTokens: [500, 20_000],
+  cardTokens: [300, 8_000],
+  mergeAtTokens: [2_000, 100_000],
+  mergeTargetTokens: [1_000, 50_000],
+});
+
+export function configPath(): string {
+  return join(getAgentDir(), "context-logbook.json");
+}
+
+export interface ParsedConfig {
+  config: BudgetConfig;
+  warnings: string[];
+}
+
+/** Merge a raw JSON value over the defaults; invalid fields fall back to the default with a warning. */
+export function parseConfig(raw: unknown): ParsedConfig {
+  const config: BudgetConfig = { ...DEFAULT_CONFIG };
+  const warnings: string[] = [];
+  if (raw === undefined || raw === null) return { config, warnings };
+  if (typeof raw !== "object" || Array.isArray(raw)) return { config, warnings: ["config is not a JSON object; using defaults"] };
+  const r = raw as Record<string, unknown>;
+  for (const [key, value] of Object.entries(r)) {
+    if (!(key in DEFAULT_CONFIG)) {
+      warnings.push(`unknown field "${key}" ignored`);
+      continue;
+    }
+    const range = NUMBER_RANGES[key];
+    if (range) {
+      if (typeof value === "number" && Number.isFinite(value) && value >= range[0] && value <= range[1]) {
+        (config as unknown as Record<string, unknown>)[key] = Math.round(value);
+      } else warnings.push(`"${key}" must be a number in ${range[0]}..${range[1]}; using ${(DEFAULT_CONFIG as unknown as Record<string, unknown>)[key]}`);
+    } else if (key === "compaction" || key === "loopGuard" || key === "cacheAnchor" || key === "idleCompact") {
+      if (typeof value === "boolean") config[key] = value;
+      else warnings.push(`"${key}" must be true or false`);
+    } else if (key === "model") {
+      if (typeof value === "string" && (value.trim() === "main" || value.includes("/"))) config.model = value.trim();
+      else warnings.push(`"model" must be "main" or "provider/id"`);
+    } else if (key === "thinking") {
+      if (THINKING_MODES.includes(value as ThinkingMode)) config.thinking = value as ThinkingMode;
+      else warnings.push(`"thinking" must be one of ${THINKING_MODES.join(", ")}`);
+    }
+  }
+  if (config.mergeTargetTokens >= config.mergeAtTokens) {
+    warnings.push("mergeTargetTokens must be below mergeAtTokens; using defaults for both");
+    config.mergeAtTokens = DEFAULT_CONFIG.mergeAtTokens;
+    config.mergeTargetTokens = DEFAULT_CONFIG.mergeTargetTokens;
+  }
+  if (config.hardTokens < config.triggerTokens) {
+    warnings.push("hardTokens must not be below triggerTokens; using triggerTokens");
+    config.hardTokens = config.triggerTokens;
+  }
+  return { config, warnings };
+}
+
+export function loadConfig(path = configPath()): ParsedConfig {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return parseConfig(undefined);
+  }
+  try {
+    return parseConfig(JSON.parse(text));
+  } catch (e) {
+    return { config: { ...DEFAULT_CONFIG }, warnings: [`${path}: invalid JSON (${(e as Error).message}); using defaults`] };
+  }
+}
+
+function readRaw(path: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // missing or invalid file: start from an empty object
+  }
+  return {};
+}
+
+/** Warnings that writing this field would add (e.g. a cross-field conflict); empty when it is safe to save. */
+export function fieldWarnings(key: keyof BudgetConfig, value: unknown, path = configPath()): string[] {
+  const current = readRaw(path);
+  const before = new Set(parseConfig(current).warnings);
+  return parseConfig({ ...current, [key]: value }).warnings.filter((w) => !before.has(w));
+}
+
+/** Write one field into the config file, keeping the other fields as they are. */
+export function saveConfigField(key: keyof BudgetConfig, value: unknown, path = configPath()): void {
+  const current = readRaw(path);
+  current[key] = value;
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(current, null, 2)}\n`, "utf8");
+  renameSync(tmp, path);
+}

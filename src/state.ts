@@ -1,0 +1,74 @@
+// Compaction state lives in the details of Pi's own compaction entries, so
+// /tree, fork and resume get the right state for their branch for free.
+import { getLatestCompactionEntry, type CompactionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { formatRanges } from "./history.ts";
+
+// The pre-rename package name, kept on purpose: existing sessions store it.
+export const DETAILS_KIND = "pi-context-budget";
+
+export interface Segment {
+  id: number;
+  /** First and last #n this segment covers. */
+  from: number;
+  to: number;
+  text: string;
+  merged?: boolean;
+  /** #n the summary model saw only shortened (or not at all); shown as a note after the text. */
+  shortened?: number[];
+}
+
+export interface BudgetDetails {
+  kind: typeof DETAILS_KIND;
+  v: 1;
+  segments: Segment[];
+  card: string;
+  nextId: number;
+  /** Messages older than this (ms) existed when the compaction was planned; with
+   *  thinking=compaction their thinking is dropped. Absent in older entries: the entry time is used. */
+  cutoff?: number;
+}
+
+export function isBudgetDetails(d: unknown): d is BudgetDetails {
+  const x = d as Partial<BudgetDetails> | undefined;
+  return !!x && x.kind === DETAILS_KIND && x.v === 1 && Array.isArray(x.segments) && typeof x.card === "string";
+}
+
+export interface BranchState {
+  entry: CompactionEntry;
+  /** Our details, or undefined when the latest compaction came from Pi itself / another extension. */
+  details?: BudgetDetails;
+}
+
+export function latestState(branch: SessionEntry[]): BranchState | undefined {
+  const entry = getLatestCompactionEntry(branch);
+  if (!entry) return undefined;
+  return { entry, details: isBudgetDetails(entry.details) ? entry.details : undefined };
+}
+
+export const SUMMARY_HEADER =
+  "Notes on this session's earlier history, written by a summary model from the original messages. #n is a message number; when you need details, use the recall tool to fetch the original text by number or keyword. Where the notes conflict with the original messages that follow, the original messages win.";
+export const SEGMENT_OPEN = "<history-segment";
+export const CARD_OPEN = "<task-card";
+
+export function segmentText(s: Segment): string {
+  const note = s.shortened?.length
+    ? `\n[The summary model saw these messages only shortened; recall them before relying on their exact details: ${formatRanges(s.shortened)}]`
+    : "";
+  return `${SEGMENT_OPEN} id="${s.id}" covers="#${s.from}-#${s.to}"${s.merged ? ' merged="true"' : ""}>\n${s.text.trim()}${note}\n</history-segment>`;
+}
+
+export function cardText(card: string): string {
+  return `${CARD_OPEN}>\n${card.trim()}\n</task-card>`;
+}
+
+/** Text parts of the summary message, in order: header, segments, card.
+ *  Deterministic, so unchanged segments stay byte-identical across requests. */
+export function summaryParts(d: BudgetDetails): string[] {
+  return [SUMMARY_HEADER, ...d.segments.map(segmentText), cardText(d.card)];
+}
+
+/** Plain summary stored on the compaction entry (shown in the TUI, and what Pi
+ *  sends if this extension is turned off). */
+export function summaryString(d: BudgetDetails): string {
+  return summaryParts(d).join("\n\n");
+}

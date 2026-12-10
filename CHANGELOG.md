@@ -1,0 +1,11 @@
+# Changelog
+
+## [0.1.0] - 2026-12-10
+
+First public release.
+
+- Background compaction: notes are written in the background and switched in at the next safe point (when Pi is idle, or between two steps of a run), so work is not interrupted.
+- Cache-friendly: notes are only appended and a fixed opening sits before them, so the prefix stays cached across compactions.
+- `recall` fetches the original messages behind any note; nothing is deleted from the session.
+- The notes model defaults to the session's main model; a cheaper one can be picked in `/ctx-settings`.
+- Keeps about 5K tokens of recent messages after compaction. Requires Pi 1.2.0 or later.

@@ -1,0 +1,197 @@
+// Message numbering (#n), rough token estimates and plain-text rendering of
+// session entries for the summary model and for recall.
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+
+/** Entries that carry a conversation message and get a #n number. */
+export type NumberedEntry = Extract<SessionEntry, { type: "message" | "custom_message" | "branch_summary" }>;
+
+export function isNumbered(entry: SessionEntry): entry is NumberedEntry {
+  return entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary";
+}
+
+/** #n for every numbered entry on the branch: 1-based position among numbered
+ *  entries. Entries are append-only, so a number never changes on its branch. */
+export function numberEntries(branch: SessionEntry[]): Map<string, number> {
+  const seq = new Map<string, number>();
+  let n = 0;
+  for (const e of branch) if (isNumbered(e)) seq.set(e.id, ++n);
+  return seq;
+}
+
+const CJK = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]/g;
+
+/** Rough token count: CJK characters ~1 token each, other text ~4 chars per token. */
+export function estimateTextTokens(text: string): number {
+  const cjk = text.match(CJK)?.length ?? 0;
+  return Math.ceil(cjk + (text.length - cjk) / 4);
+}
+
+/** Keep the head and tail of a long text, marking the cut. */
+export function headTail(text: string, max: number, note = "recall can fetch the original"): string {
+  if (text.length <= max) return text;
+  const head = Math.floor(max * 0.7);
+  const tail = Math.max(0, max - head);
+  return `${text.slice(0, head)}\n…[${text.length - head - tail} chars omitted; ${note}]…\n${text.slice(text.length - tail)}`;
+}
+
+export interface RenderCaps {
+  /** Per tool result / bash output. */
+  tool: number;
+  /** Per tool call's JSON arguments. */
+  args: number;
+  /** Per assistant visible thinking. 0 drops thinking. */
+  thinking: number;
+  /** Per user / assistant text. */
+  text: number;
+  /** Hint in the omission marker; defaults to pointing at recall. */
+  note?: string;
+}
+
+export const FULL_CAPS: RenderCaps = { tool: Infinity, args: Infinity, thinking: Infinity, text: Infinity };
+/** Smallest rendering the summary model gets; a transcript that does not fit even at this size is split. */
+const MIN_CAPS: RenderCaps = { tool: 150, args: 120, thinking: 0, text: 1500 };
+
+/** Header lines ("[#n user]") are the only source marker, so lines inside message
+ *  content that look like one are quoted: a file cannot pose as a user message. */
+function quoteHeaders(text: string): string {
+  return text.replace(/^(?=\[#\d)/gm, "> ");
+}
+
+type Part = { type: string; text?: string; thinking?: string; name?: string; arguments?: unknown };
+
+function partsText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return (content as Part[])
+    .map((p) => (p.type === "text" ? (p.text ?? "") : p.type === "image" ? "[image]" : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** One numbered entry as plain text, or "" for entries with nothing to show. */
+export function renderEntry(entry: SessionEntry, n: number, caps: RenderCaps): string {
+  const body = (text: string, max: number) => quoteHeaders(headTail(text, max, caps.note));
+  if (entry.type === "custom_message") return `[#${n} message:${entry.customType}]\n${body(partsText(entry.content), caps.text)}`;
+  if (entry.type === "branch_summary") return `[#${n} branch summary]\n${body(entry.summary, caps.text)}`;
+  if (entry.type !== "message") return "";
+  const m = entry.message as unknown as Record<string, unknown> & { role: string };
+  switch (m.role) {
+    case "user":
+      return `[#${n} user]\n${body(partsText(m.content), caps.text)}`;
+    case "assistant": {
+      const out: string[] = [];
+      for (const p of (m.content as Part[]) ?? []) {
+        if (p.type === "thinking" && caps.thinking > 0 && p.thinking?.trim()) out.push(`(thinking) ${body(p.thinking.trim(), caps.thinking)}`);
+        else if (p.type === "text" && p.text?.trim()) out.push(body(p.text.trim(), caps.text));
+        else if (p.type === "toolCall") out.push(`→ call ${p.name}(${headTail(JSON.stringify(p.arguments ?? {}), caps.args, caps.note)})`);
+      }
+      return out.length ? `[#${n} assistant]\n${out.join("\n")}` : "";
+    }
+    case "toolResult": {
+      const err = m.isError ? " error" : "";
+      return `[#${n} tool result:${String(m.toolName)}${err}]\n${body(partsText(m.content), caps.tool)}`;
+    }
+    case "bashExecution":
+      // `!!cmd`: the user kept this output out of the model's context; keep it from the summary model and recall too.
+      if (m.excludeFromContext) return "";
+      return `[#${n} user command]\n$ ${String(m.command)}\n${body(String(m.output ?? ""), caps.tool)}`;
+    case "custom":
+      return `[#${n} message:${String(m.customType)}]\n${body(partsText(m.content), caps.text)}`;
+    default:
+      return "";
+  }
+}
+
+/** Render numbered entries, joined by blank lines. */
+export function renderEntries(entries: SessionEntry[], seq: Map<string, number>, caps: RenderCaps): string {
+  const out: string[] = [];
+  for (const e of entries) {
+    const n = seq.get(e.id);
+    if (n === undefined) continue;
+    const text = renderEntry(e, n, caps);
+    if (text) out.push(text);
+  }
+  return out.join("\n\n");
+}
+
+export interface Rendered {
+  text: string;
+  /** #n of messages the reader sees shortened beyond `base` (thinking cuts not counted) or not at all. */
+  shortened: number[];
+}
+
+/** #n of entries whose rendering at `caps` loses content against `base`, ignoring thinking. */
+function shortenedAt(entries: SessionEntry[], seq: Map<string, number>, caps: RenderCaps, base: RenderCaps): number[] {
+  const ref = { ...base, thinking: caps.thinking };
+  const out: number[] = [];
+  for (const e of entries) {
+    const n = seq.get(e.id);
+    if (n !== undefined && renderEntry(e, n, caps) !== renderEntry(e, n, ref)) out.push(n);
+  }
+  return out;
+}
+
+/** Render with the largest caps that fit `maxTokens`, shrinking tool output first. */
+export function renderWithin(entries: SessionEntry[], seq: Map<string, number>, maxTokens: number, base: RenderCaps): Rendered {
+  const ladder: RenderCaps[] = [
+    base,
+    { ...base, tool: Math.min(base.tool, 1200), args: Math.min(base.args, 400), thinking: Math.min(base.thinking, 800) },
+    { ...base, tool: 400, args: 200, thinking: 300, text: Math.min(base.text, 4000) },
+    MIN_CAPS,
+  ];
+  let text = "";
+  for (const caps of ladder) {
+    text = renderEntries(entries, seq, caps);
+    if (estimateTextTokens(text) <= maxTokens) return { text, shortened: caps === base ? [] : shortenedAt(entries, seq, caps, base) };
+  }
+  // Still too long: keep the newest part, which matters most for continuity.
+  // Which messages survive is unknown, so all count as shortened.
+  const chars = maxTokens * 2;
+  return {
+    text: `…[earlier content too long, omitted; recall can fetch it]…\n${text.slice(text.length - chars)}`,
+    shortened: entries.map((e) => seq.get(e.id)).filter((n): n is number => n !== undefined),
+  };
+}
+
+/** "#3–#5, #9": sorted numbers as ranges, at most `maxRanges` shown. */
+export function formatRanges(nums: number[], maxRanges = 12): string {
+  const sorted = [...new Set(nums)].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let i = 0; i < sorted.length; ) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j]! + 1) j++;
+    ranges.push(i === j ? `#${sorted[i]}` : `#${sorted[i]}–#${sorted[j]}`);
+    i = j + 1;
+  }
+  const shown = ranges.slice(0, maxRanges).join(", ");
+  return ranges.length > maxRanges ? `${shown} (+${ranges.length - maxRanges} more ranges)` : shown;
+}
+
+/** Split entries, in order, into chunks that each fit `maxTokens` at the smallest caps. */
+export function splitToFit(entries: SessionEntry[], seq: Map<string, number>, maxTokens: number): SessionEntry[][] {
+  const chunks: SessionEntry[][] = [];
+  let cur: SessionEntry[] = [];
+  let size = 0;
+  for (const e of entries) {
+    const n = seq.get(e.id);
+    const t = n === undefined ? 0 : estimateTextTokens(renderEntry(e, n, MIN_CAPS)) + 1;
+    if (cur.length && size + t > maxTokens) {
+      chunks.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(e);
+    size += t;
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
+/** Text of the last user message among the entries, verbatim. */
+export function lastUserText(entries: SessionEntry[]): string | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    if (e.type === "message" && (e.message as { role: string }).role === "user") return partsText((e.message as { content: unknown }).content);
+  }
+  return undefined;
+}

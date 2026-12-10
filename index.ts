@@ -1,0 +1,463 @@
+// pi-context-logbook: budgeted compaction written in the background,
+// with recall of the original messages. See README.md.
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { applyAnchor } from "./src/anchor.ts";
+import { addUsage, estimateBranchTokens, planCompaction, registryCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
+import { loadConfig, type BudgetConfig } from "./src/config.ts";
+import { estimateTextTokens } from "./src/history.ts";
+import { openPanel } from "./src/panel.ts";
+import { fetchRange, search } from "./src/recall.ts";
+import { registerLoopGuard } from "./src/loop-guard.ts";
+import { latestState, type BudgetDetails } from "./src/state.ts";
+import { buildView } from "./src/view.ts";
+
+const TAG = "[context-logbook]";
+const STATUS_KEY = "context-logbook";
+
+/** A computed compaction, not yet written to the session. */
+interface Ready {
+  /** Latest compaction entry when it was planned; another compaction since makes it stale. */
+  baseId?: string;
+  plan: CompactPlan;
+  out: CompactOutcome;
+  /** First #n covered (a catch-up round's plan starts later). */
+  from: number;
+  ms: number;
+  rounds: number;
+  background: boolean;
+}
+
+const latestId = (branch: SessionEntry[]) => latestState(branch)?.entry.id;
+
+/** Still applicable: no other compaction since, and its cut is on this branch. */
+const isValid = (r: Ready, branch: SessionEntry[]) => latestId(branch) === r.baseId && branch.some((e) => e.id === r.plan.firstKeptEntryId);
+
+export default function (pi: ExtensionAPI) {
+  let cfg: BudgetConfig = loadConfig().config;
+  // The loop guard is part of this extension: it runs only while compaction is on.
+  const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
+  const resetLoopGuard = registerLoopGuard(pi, () => loopGuardOn(cfg));
+  let compacting = false;
+
+  const details = (ctx: ExtensionContext): BudgetDetails | undefined => latestState(ctx.sessionManager.getBranch())?.details;
+
+  const showStatus = (ctx: ExtensionContext, d = details(ctx)) => {
+    if (!ctx.hasUI) return;
+    if (!cfg.compaction) return ctx.ui.setStatus(STATUS_KEY, "compaction off");
+    if (job) return ctx.ui.setStatus(STATUS_KEY, "compacting in the background…");
+    if (!d) return ctx.ui.setStatus(STATUS_KEY, undefined);
+    const tokens = d.segments.reduce((n, s) => n + estimateTextTokens(s.text), 0) + estimateTextTokens(d.card);
+    ctx.ui.setStatus(STATUS_KEY, `notes ${d.segments.length} seg ~${Math.round(tokens / 100) / 10}K`);
+  };
+
+  const reload = (ctx?: ExtensionContext) => {
+    const loaded = loadConfig();
+    cfg = loaded.config;
+    if (ctx?.hasUI && loaded.warnings.length) ctx.ui.notify(`${TAG} config: ${loaded.warnings.join("; ")}`, "warning");
+  };
+
+  // Opening a session: provider usage may describe a much smaller context than
+  // what will be sent (e.g. a session folded by another extension that is now
+  // off), so measure the branch once and compact before the first request.
+  let checkOnFirstInput = false;
+
+  // Idle compaction timer (opt-in): compact before the prompt cache expires.
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = undefined;
+  };
+
+  pi.on("session_start", async (_e, ctx) => {
+    clearIdle();
+    cancelBackground();
+    preparing = false;
+    reload(ctx);
+    showStatus(ctx);
+    checkOnFirstInput = true;
+  });
+  pi.on("session_shutdown", async () => {
+    clearIdle();
+    cancelBackground();
+  });
+  pi.on("agent_start", async () => {
+    clearIdle();
+    preparing = false;
+  });
+  pi.on("before_provider_request", async () => clearIdle());
+
+  // Outbound view: summary as separate parts; drop closed-turn thinking.
+  pi.on("context", async (event, ctx) => {
+    if (!cfg.compaction) return;
+    const view = buildView(event.messages, ctx.sessionManager.getBranch(), cfg.thinking);
+    return view ? { messages: view.messages } : undefined;
+  });
+
+  pi.on("before_provider_request", async (event, ctx) => {
+    if (!cfg.compaction || !cfg.cacheAnchor || !/claude/i.test(ctx.model?.id ?? "")) return;
+    const d = details(ctx);
+    const last = d?.segments[d.segments.length - 1];
+    if (!last) return;
+    return applyAnchor(event.payload, last.id).payload;
+  });
+
+  /** Summary-model caller (with optional /compact instructions) and the transcript budget. */
+  const summaryCaller = (ctx: ExtensionContext, customInstructions?: string): { call: CallModel; inputBudget: number } => {
+    const model = summaryModel(ctx, cfg.model);
+    if (!model) throw new Error(cfg.model === "main" ? "no usable main model yet (none selected, or a virtual one that has not answered); pick a summary model in /ctx-settings" : `summary model not found: ${cfg.model}`);
+    let call: CallModel = registryCaller(ctx, model);
+    if (customInstructions?.trim()) {
+      const base = call;
+      // Instructions on how to write these notes are not a task: keep them out of the card unless they state one for the ongoing work.
+      call = (system, user, max, sig) =>
+        base(
+          system,
+          `${user}\n\n## Additional user instructions for this compaction\nFollow them when writing these notes. They are about this compaction only: do not record them as a user request, constraint, or to-do, unless they state one for the ongoing work itself.\n\n${customInstructions}`,
+          max,
+          sig,
+        );
+    }
+    // The transcript is rendered to fit this budget (long tool outputs shortened first).
+    return { call, inputBudget: Math.min(400_000, Math.floor((model.contextWindow || 128_000) * 0.6)) };
+  };
+
+  /** Plan and write a compaction now. Throws with a readable message.
+   *  `urgent` (overflow / mid-run): if the kept recent part leaves nothing to
+   *  summarize, keep less; and retry the summary model once on failure. */
+  const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string): Promise<Ready> => {
+    const { call, inputBudget } = summaryCaller(ctx, customInstructions);
+    const plan = planCompaction(branch, cfg.keepRecentTokens) ?? (urgent ? planCompaction(branch, 2_000) : undefined);
+    if (!plan) throw new Error("nothing to compact (recent history is within the keep-recent size)");
+    const started = Date.now();
+    let out: CompactOutcome;
+    try {
+      out = await runCompaction(plan, cfg, call, inputBudget, signal);
+    } catch (e) {
+      if (!urgent || signal?.aborted) throw e;
+      out = await runCompaction(plan, cfg, call, inputBudget, signal);
+    }
+    return { baseId: latestId(branch), plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: false };
+  };
+
+  /** One more round over the messages added after `r`'s cut while it was computed,
+   *  if they outgrew keepRecentTokens + carryTokens; keeps the verbatim tail small. */
+  const catchUp = async (ctx: ExtensionContext, branch: SessionEntry[], r: Ready, signal?: AbortSignal): Promise<Ready> => {
+    if (r.rounds > 1 || tokensFrom(branch, r.plan.firstKeptEntryId) <= cfg.keepRecentTokens + cfg.carryTokens) return r;
+    const plan = planCompaction(branch, cfg.keepRecentTokens, { firstKeptEntryId: r.plan.firstKeptEntryId, details: r.out.details });
+    if (!plan) return r;
+    const started = Date.now();
+    const { call, inputBudget } = summaryCaller(ctx);
+    const out = await runCompaction(plan, cfg, call, inputBudget, signal);
+    return {
+      ...r,
+      plan,
+      out: { ...out, merged: r.out.merged || out.merged, usage: addUsage(r.out.usage, out.usage) },
+      ms: r.ms + Date.now() - started,
+      rounds: r.rounds + 1,
+    };
+  };
+
+  const notifyDone = (ctx: ExtensionContext, r: Ready) => {
+    if (!ctx.hasUI) return;
+    const d = r.out.details;
+    const segTokens = d.segments.reduce((n, s) => n + estimateTextTokens(s.text), 0);
+    const how = r.background ? ` in the background${r.rounds > 1 ? ` (+${r.rounds - 1} catch-up round)` : ""}` : "";
+    ctx.ui.notify(`${TAG} compacted #${r.from}–#${r.plan.to}: notes ${d.segments.length} seg ~${segTokens} tokens, card ~${estimateTextTokens(d.card)}${r.out.merged ? " (merged)" : ""}, took ${Math.round(r.ms / 1000)}s${how}`, "info");
+  };
+
+  // Background compaction: started once usage reaches the trigger, never blocks;
+  // its result is switched in at the next safe point (turn_end during a run, or
+  // ctx.compact() while idle, which session_before_compact answers at once).
+  let job: { baseId?: string; ctrl: AbortController; promise: Promise<void> } | undefined;
+  let ready: Ready | undefined;
+  let retryAfter = 0;
+  // A submitted prompt is in Pi's preflight (input hooks, auth) until agent_start;
+  // isIdle() is still true then, but ctx.compact() would race the starting run.
+  let preparing = false;
+
+  const cancelBackground = () => {
+    job?.ctrl.abort();
+    job = undefined;
+    ready = undefined;
+  };
+
+  /** The ready result if it still fits this branch (consumed either way). */
+  const takeReady = (branch: SessionEntry[]): Ready | undefined => {
+    const r = ready;
+    ready = undefined;
+    return r && isValid(r, branch) ? r : undefined;
+  };
+
+  /** Wait for a running background job; resolves early if `signal` aborts. */
+  const waitJob = async (signal?: AbortSignal) => {
+    const running = job?.promise;
+    if (!running) return;
+    await new Promise<void>((resolve) => {
+      if (signal?.aborted) return resolve();
+      signal?.addEventListener("abort", () => resolve(), { once: true });
+      void running.then(resolve);
+    });
+  };
+
+  const startBackground = (ctx: ExtensionContext, why: string) => {
+    if (job || ready || Date.now() < retryAfter) return;
+    const branch = ctx.sessionManager.getBranch();
+    const plan = planCompaction(branch, cfg.keepRecentTokens);
+    if (!plan) return;
+    const ctrl = new AbortController();
+    const baseId = latestId(branch);
+    const started = Date.now();
+    const self = { baseId, ctrl, promise: Promise.resolve() };
+    self.promise = (async () => {
+      try {
+        const { call, inputBudget } = summaryCaller(ctx);
+        const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        let r: Ready = { baseId, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: true };
+        const now = ctx.sessionManager.getBranch();
+        if (!isValid(r, now)) return;
+        r = await catchUp(ctx, now, r, ctrl.signal);
+        if (ctrl.signal.aborted || !isValid(r, ctx.sessionManager.getBranch())) return;
+        ready = r;
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        retryAfter = Date.now() + 60_000;
+        if (ctx.hasUI) ctx.ui.notify(`${TAG} background compaction failed: ${(e as Error).message}; retrying in a minute at the earliest`, "warning");
+      } finally {
+        if (job === self) job = undefined;
+      }
+      if (ctrl.signal.aborted) return;
+      showStatus(ctx);
+      // Idle now: switch it in. Never call ctx.compact() during a run: it aborts the run.
+      if (ready && !compacting && !preparing && ctx.isIdle()) void startCompaction(ctx, "background result ready");
+    })();
+    job = self;
+    if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting in the background (${why})…`);
+  };
+
+  const compactionEntry = (r: Ready) => ({
+    type: "compaction" as const,
+    summary: r.out.summary,
+    firstKeptEntryId: r.plan.firstKeptEntryId,
+    details: r.out.details,
+    usage: r.out.usage,
+  });
+
+  pi.on("session_before_compact", async (event, ctx) => {
+    if (!cfg.compaction) return;
+    const overflow = event.reason === "overflow";
+    const custom = event.customInstructions?.trim();
+    try {
+      let r: Ready | undefined;
+      // A background result fits only a normal compaction: overflow needs the smallest
+      // tail now, and /compact instructions were not seen when it was written.
+      if (!overflow && !custom) {
+        await waitJob(event.signal);
+        if (event.signal?.aborted) {
+          cancelBackground(); // cancelled by the user: do not switch it in later
+          return { cancel: true };
+        }
+        r = takeReady(event.branchEntries);
+        if (r) r = await catchUp(ctx, event.branchEntries, r, event.signal);
+      }
+      if (!r) {
+        cancelBackground();
+        r = await compactNow(ctx, event.branchEntries, overflow, event.signal, custom);
+      }
+      notifyDone(ctx, r);
+      const { type: _type, ...compaction } = compactionEntry(r);
+      return { compaction: { ...compaction, tokensBefore: event.preparation.tokensBefore } };
+    } catch (e) {
+      // Overflow: falling back to Pi's own compaction (main model) beats a stuck turn.
+      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed: ${(e as Error).message}${overflow ? "; falling back to Pi's default compaction by the main model this time" : ""}`, "error");
+      return overflow ? undefined : { cancel: true };
+    }
+  });
+
+  // During a run (Pi is never idle in a tool loop): switch in a ready background
+  // result at the end of a step, start one at the trigger, and at hardTokens
+  // (≤ 75% of the main window) wait for it or compact now as a backstop.
+  // A compaction entry from a turn_end boundary is applied without aborting the run.
+  pi.on("turn_end", async (event, ctx) => {
+    if (!cfg.compaction || compacting || event.outcome !== "completed") return;
+    const tokens = ctx.getContextUsage()?.tokens;
+    const window = ctx.model?.contextWindow ?? 0;
+    const hard = Math.min(cfg.hardTokens, window > 0 ? Math.floor(window * 0.75) : Infinity);
+    let r = takeReady(ctx.sessionManager.getBranch());
+    if (!r && tokens != null && tokens >= hard) {
+      compacting = true;
+      try {
+        if (job) {
+          if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `waiting for background compaction (${k(tokens)} ≥ ${k(hard)})…`);
+          await waitJob(ctx.signal);
+          r = takeReady(ctx.sessionManager.getBranch());
+        }
+        if (!r && !ctx.signal?.aborted) {
+          if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (mid-run ${k(tokens)} ≥ ${k(hard)})…`);
+          r = await compactNow(ctx, ctx.sessionManager.getBranch(), true, ctx.signal);
+        }
+      } catch (e) {
+        if (ctx.hasUI) ctx.ui.notify(`${TAG} mid-run compaction failed: ${(e as Error).message}; the run continues`, "warning");
+      } finally {
+        compacting = false;
+        showStatus(ctx);
+      }
+    }
+    if (r) {
+      notifyDone(ctx, r);
+      showStatus(ctx, r.out.details); // the entry is not on the branch yet, and no session_compact follows
+      return { entries: [...event.entries, compactionEntry(r)] };
+    }
+    if (tokens != null && tokens >= cfg.triggerTokens) startBackground(ctx, `mid-run ${k(tokens)} ≥ ${k(cfg.triggerTokens)}`);
+  });
+
+  // A compaction from elsewhere (manual, Pi's own, another branch) makes a pending result stale.
+  pi.on("session_compact", async (_e, ctx) => {
+    clearIdle();
+    const branch = ctx.sessionManager.getBranch();
+    if (ready && !isValid(ready, branch)) ready = undefined;
+    if (job && job.baseId !== latestId(branch)) {
+      job.ctrl.abort();
+      job = undefined;
+    }
+    showStatus(ctx);
+  });
+  pi.on("session_tree", async (_e, ctx) => {
+    clearIdle();
+    cancelBackground();
+    showStatus(ctx);
+  });
+
+  /** Compact via Pi (manual-style). Resolves when done or failed. */
+  const startCompaction = (ctx: ExtensionContext, why: string, customInstructions?: string): Promise<void> => new Promise((resolve) => {
+    if (compacting) return resolve();
+    compacting = true;
+    if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (${why})…`);
+    ctx.compact({
+      ...(customInstructions ? { customInstructions } : {}),
+      onComplete: () => {
+        compacting = false;
+        showStatus(ctx);
+        resolve();
+      },
+      onError: (err) => {
+        compacting = false;
+        showStatus(ctx);
+        resolve();
+        if (!ctx.hasUI || /cancelled|Already compacted/.test(err.message)) return;
+        // Pi checks its own compaction.keepRecentTokens (default 20K) before calling
+        // session_before_compact: history newer than that alone is never handed over.
+        const hint = /Nothing to compact/.test(err.message) ? "; the history since the last compaction is within Pi's own compaction.keepRecentTokens" : "";
+        ctx.ui.notify(`${TAG} ${err.message}${hint}`, "error");
+      },
+    });
+  });
+
+  const k = (n: number) => `${Math.round(n / 1000)}K`;
+
+  // Compact at idle once usage crosses the trigger; otherwise arm the idle timer.
+  pi.on("agent_settled", async (event, ctx) => {
+    clearIdle();
+    preparing = false;
+    if (!cfg.compaction || event.aborted || compacting) return;
+    // A background result that finished during the run: switch it in now (instant).
+    if (ready) {
+      if (isValid(ready, ctx.sessionManager.getBranch())) return void startCompaction(ctx, "background result ready");
+      ready = undefined;
+    }
+    if (job) return;
+    const tokens = ctx.getContextUsage()?.tokens;
+    if (tokens == null) return;
+    if (tokens >= cfg.triggerTokens) {
+      startBackground(ctx, `${k(tokens)} ≥ ${k(cfg.triggerTokens)}`);
+      return;
+    }
+    if (!cfg.idleCompact || tokens < cfg.idleMinTokens || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
+    const due = Date.now() + cfg.idleMinutes * 60_000;
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      // Woke much later than planned (machine slept): the cache is likely gone already.
+      if (Date.now() - due > 60_000 || !cfg.compaction || !ctx.isIdle()) return;
+      const now = ctx.getContextUsage()?.tokens;
+      if (now == null || now < cfg.idleMinTokens) return;
+      void startCompaction(ctx, `idle ${cfg.idleMinutes} min, ${k(now)}`);
+    }, cfg.idleMinutes * 60_000);
+  });
+
+  // First input after opening a session: compact first if the branch is already large.
+  // ctx.compact() aborts whatever is in flight, including the prompt being submitted,
+  // so swallow this message and resend it once compaction finishes. Print mode exits
+  // as soon as prompt() returns, so it would never see the resent message: skip it.
+  pi.on("input", async (event, ctx) => {
+    if (event.streamingBehavior) return;
+    preparing = true;
+    if (!checkOnFirstInput) return;
+    checkOnFirstInput = false;
+    if (!cfg.compaction || compacting || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
+    const tokens = estimateBranchTokens(ctx.sessionManager.getBranch());
+    if (tokens < cfg.triggerTokens) return;
+    const content = event.images?.length ? [{ type: "text" as const, text: event.text }, ...event.images] : event.text;
+    void startCompaction(ctx, `history ~${k(tokens)} on session open`).then(() => {
+      try {
+        pi.sendUserMessage(content);
+      } catch (e) {
+        if (ctx.hasUI) ctx.ui.notify(`${TAG} failed to resend your message: ${(e as Error).message}; please send it again`, "error");
+      }
+    });
+    return { action: "handled" as const };
+  });
+
+  pi.registerTool({
+    name: "recall",
+    label: "Recall",
+    description:
+      "Retrieve original messages of this session that were compacted away. #n in the summary is a message number. Use query to search by keywords (returns numbers and snippets); use from/to to fetch the original text of #from–#to. Fetch the smallest range you need; query first if unsure of the numbers. Long messages are cut to head and tail unless full is true. Use only when the summary lacks a detail you need (exact wording, specific output, code, error messages).",
+    parameters: Type.Object({
+      query: Type.Optional(Type.String({ description: "Space-separated keywords." })),
+      from: Type.Optional(Type.Integer({ minimum: 1, description: "First message number #n." })),
+      to: Type.Optional(Type.Integer({ minimum: 1, description: "Last message number (inclusive). Defaults to from." })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 30, description: "Max search results. Default 8." })),
+      full: Type.Optional(Type.Boolean({ description: "With from/to: do not cut long messages." })),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const branch = ctx.sessionManager.getBranch();
+      let text: string;
+      if (params.from !== undefined) text = fetchRange(branch, params.from, params.to ?? params.from, ctx.sessionManager.getSessionId(), params.full === true);
+      else if (params.query?.trim()) text = search(branch, params.query, params.limit ?? 8);
+      else text = "Provide query, or from (optionally with to).";
+      return { content: [{ type: "text", text }], details: undefined };
+    },
+  });
+
+  pi.registerCommand("ctx-status", {
+    description: "Show compaction notes and context budget",
+    handler: async (_args, ctx) => {
+      const d = details(ctx);
+      const usage = ctx.getContextUsage();
+      const main = cfg.model === "main" ? summaryModel(ctx, "main") : undefined;
+      const modelLabel = cfg.model !== "main" ? cfg.model : `main (${main ? `${main.provider}/${main.id}` : "none yet"})`;
+      const lines = [
+        `compaction: ${cfg.compaction ? "on" : "off"} · loop guard: ${loopGuardOn(cfg) ? "on" : "off"} · trigger ${cfg.triggerTokens} · keep recent ${cfg.keepRecentTokens} · model ${modelLabel} · thinking ${cfg.thinking}`,
+        `current context: ${usage?.tokens ?? "unknown"} tokens`,
+      ];
+      if (d) {
+        for (const s of d.segments) lines.push(`  segment ${s.id} #${s.from}–#${s.to}${s.merged ? " (merged)" : ""} ~${estimateTextTokens(s.text)} tokens`);
+        lines.push(`  task card ~${estimateTextTokens(d.card)} tokens`);
+      } else lines.push("  no notes from this extension yet");
+      return ctx.ui.notify(lines.join("\n"), "info");
+    },
+  });
+
+  pi.registerCommand("ctx-settings", {
+    description: "Open compaction settings",
+    handler: async (_args, ctx) => {
+      if (!ctx.hasUI) return;
+      await openPanel(ctx, (next) => {
+        if (loopGuardOn(next) !== loopGuardOn(cfg)) resetLoopGuard();
+        cfg = next;
+        showStatus(ctx);
+      });
+    },
+  });
+}

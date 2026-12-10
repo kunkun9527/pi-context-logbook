@@ -1,0 +1,99 @@
+<div align="center">
+
+# pi-context-logbook
+
+**Background, cache-friendly compaction for long Pi sessions — and the original messages are never lost.**
+
+[简体中文](README_zh-CN.md) · Details: [How it works](docs/HOW-IT-WORKS.md)
+
+</div>
+
+<p align="center"><img src="assets/features.svg" alt="Features: runs in the background, cache hits after compaction, originals one call away, no history left out, your requirements survive, light and easy to undo" width="800"></p>
+
+Context compaction for the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent). When the context reaches a threshold, older messages are written up as notes in the background and switched in at the next safe point: when Pi is idle, or between two steps of a run. Notes are only appended, so the prefix before them stays cached. The original messages stay in the session, and the model can fetch them with `recall`. The notes are written by the session's main model by default; to save cost, pick a cheaper one in `/ctx-settings` (the tests below used Claude Haiku 5.5).
+
+## Install
+
+Requires Pi 1.2.0 or later (developed and tested on 1.7 and later) and Node.js 22.19.0 or later.
+
+```bash
+pi install npm:pi-context-logbook
+```
+
+Append `@<version>` to pin a version from [Releases](https://github.com/kunkun9527/pi-context-logbook/releases). Installing from git works too: `pi install git:github.com/kunkun9527/pi-context-logbook`.
+
+Then start Pi (or run `/reload` in a running session) and run `/ctx-status`: a first line starting with `compaction: on` means the extension is loaded.
+
+Notes:
+
+- Do not enable it together with `billion-context-pi-lean`: both take over compaction.
+- It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
+
+## How it works
+
+<p align="center"><img src="assets/how-it-works.svg" alt="Four steps of a compaction: context fills up, background notes, switch in safely, next request" width="800"></p>
+
+## Why it is cache-friendly
+
+<p align="center"><img src="assets/cache.svg" alt="Between two compactions the prefix is byte-identical; cache hits on the first request after a compaction rose from 26–39% to 85–88%" width="800"></p>
+
+Between two compactions the prefix (system prompt, a fixed opening and the notes written so far) stays byte-identical and is read from cache; only the new segment, the task card and the recent messages are written. In real-provider tests the first request after a compaction hit the cache 85–88% (26–39% before the fixed opening was added), and turns without a compaction hit 97–100%.
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `/compact [instructions]` | Compact now, also with the notes model; extra text applies to this compaction only |
+| `/ctx-settings` | Open the settings panel |
+| `/ctx-status` | Show the current notes, budget and settings |
+
+## Main settings
+
+Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-settings`.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `compaction` | `true` | Main switch. When off, Pi's own compaction is used; existing notes and `recall` still work |
+| `triggerTokens` | `200000` | Start background compaction at this usage |
+| `hardTokens` | `500000` | Mid-run backstop, also capped at 75% of the main model's window |
+| `keepRecentTokens` | `5000` | Recent messages kept after compaction |
+| `model` | `main` | Model that writes the notes: `main` (the session's main model) or `provider/id` |
+| `thinking` | `compaction` | When old thinking is dropped: `compaction`, `turn` or `keep` |
+
+All fields: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#configuration).
+
+## Tested
+
+Real-provider runs with Claude Haiku 5.5 are recorded in [docs/VERIFY.md](docs/VERIFY.md): after 6 compactions, questions about all 12 files were still answered correctly, and 6 compactions inside one run did not interrupt it.
+
+Not yet tested: segment merging, the overflow fallback, Sonnet, and direct Anthropic access.
+
+## Compared with similar extensions
+
+Checked on 2026-12-10 against billion-context 0.1.219 and pi-blackhole 0.5.20, from their READMEs and published packages.
+
+| | pi-context-logbook | billion-context | pi-blackhole |
+| --- | --- | --- | --- |
+| When it compacts | In the background once the threshold is reached; notes are switched in when Pi is idle or between two steps of a run | The main model calls compression tools itself, in its own turns, as the context grows; a backstop fires when the input exceeds the window | When a run ends past the threshold, and on Pi's own triggers (overflow, `/compact`) |
+| Who writes the summary | A model you choose: the main model by default, or a cheaper one | The session's main model | A deterministic extractor, with no model call; three background workers (separate model calls) add observations |
+| Cache after compaction | Notes are only appended; the first request after a compaction hit the cache 85–88% in real-provider tests | Described as prefix-cache friendly (no figure checked here) | By default the old conversation is replaced by one block; append mode is opt-in |
+| Original messages | Stay in the session; fetched with `recall` | Restored with `decompress`, searched with `search_context` | `recall` searches the raw session file |
+| Fixed prompt added to every request (measured) | 234 | 4,009, of which 1,969 are built-in subagent tools that can be turned off | 510 |
+| Works with | Pi | Pi, OpenCode, Codex, Claude Code and others | Pi |
+
+The fixed prompt is the tool definitions and system-prompt text an extension adds to every request. Each extension was loaded alone into Pi 1.7.0 and counted as characters ÷ 4, rounded up; these are estimates, not billed tokens, and exclude Pi's built-in tools and the conversation itself.
+
+Where the others are stronger: billion-context works with many agents and lets the model choose what to fold; pi-blackhole's compaction itself costs no model call, while this extension makes one model call per compaction.
+
+## Development
+
+```bash
+git clone https://github.com/kunkun9527/pi-context-logbook.git && cd pi-context-logbook
+npm ci
+npm run check      # tsc + node --test
+python scripts/diagrams.py assets   # regenerate the diagrams
+```
+
+## License
+
+MIT

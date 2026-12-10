@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="292" viewBox="0 0 800 292" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>What you get</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}}
+</style>
+<text x="24" y="30" class="mu" font-size="14">What you get</text>
+<rect x="24" y="48" width="240" height="108" rx="6" class="bx" stroke-width="1.2"/>
+<rect x="24" y="48" width="4" height="108" rx="2" class="bl"/>
+<text x="42" y="76" class="fg" font-size="14" font-weight="600">Runs in the background</text>
+<text x="42" y="100" class="mu" font-size="12">Notes are written in the background</text><text x="42" y="118" class="mu" font-size="12">while you type and the run goes on;</text><text x="42" y="136" class="mu" font-size="12">switched in at the next safe point.</text>
+<rect x="280" y="48" width="240" height="108" rx="6" class="bx" stroke-width="1.2"/>
+<rect x="280" y="48" width="4" height="108" rx="2" class="ac"/>
+<text x="298" y="76" class="fg" font-size="14" font-weight="600">Cache hits after compaction</text>
+<text x="298" y="100" class="mu" font-size="12">Notes are only appended, so the</text><text x="298" y="118" class="mu" font-size="12">prefix stays byte-identical: 85–88%</text><text x="298" y="136" class="mu" font-size="12">on the first request (was 26–39%).</text>
+<rect x="536" y="48" width="240" height="108" rx="6" class="bx" stroke-width="1.2"/>
+<rect x="536" y="48" width="4" height="108" rx="2" class="bl"/>
+<text x="554" y="76" class="fg" font-size="14" font-weight="600">Originals one call away</text>
+<text x="554" y="100" class="mu" font-size="12">recall searches the originals</text><text x="554" y="118" class="mu" font-size="12">(BM25, Chinese word-segmented)</text><text x="554" y="136" class="mu" font-size="12">or fetches #from–#to verbatim.</text>
+<rect x="24" y="170" width="240" height="108" rx="6" class="bx" stroke-width="1.2"/>
+<rect x="24" y="170" width="4" height="108" rx="2" class="wr"/>
+<text x="42" y="198" class="fg" font-size="14" font-weight="600">No history left out</text>
+<text x="42" y="222" class="mu" font-size="12">History too large for one call is</text><text x="42" y="240" class="mu" font-size="12">summarized in order, a chunk per call;</text><text x="42" y="258" class="mu" font-size="12">segments merge once they grow large.</text>
+<rect x="280" y="170" width="240" height="108" rx="6" class="bx" stroke-width="1.2"/>
+<rect x="280" y="170" width="4" height="108" rx="2" class="ac"/>
+<text x="298" y="198" class="fg" font-size="14" font-weight="600">Your requirements survive</text>
+<text x="298" y="222" class="mu" font-size="12">Taken only from your messages and</text><text x="298" y="240" class="mu" font-size="12">kept verbatim (safety rules always);</text><text x="298" y="258" class="mu" font-size="12">a changed one keeps its latest version.</text>
+<rect x="536" y="170" width="240" height="108" rx="6" class="bx" stroke-width="1.2"/>
+<rect x="536" y="170" width="4" height="108" rx="2" class="wr"/>
+<text x="554" y="198" class="fg" font-size="14" font-weight="600">Light, and easy to undo</text>
+<text x="554" y="222" class="mu" font-size="12">One tool in context (recall, under</text><text x="554" y="240" class="mu" font-size="12">300 tokens); no Pi setting changed;</text><text x="554" y="258" class="mu" font-size="12">compaction off brings Pi's own back.</text>
+</svg>

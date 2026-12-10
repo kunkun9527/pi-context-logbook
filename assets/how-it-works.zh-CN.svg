@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="360" viewBox="0 0 800 360" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>一次压缩是怎么发生的</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}}
+</style>
+<text x="24" y="32" class="mu" font-size="14">一次压缩是怎么发生的</text>
+<rect x="24" y="50" width="167" height="148" rx="6" class="bx" stroke-width="1.2"/>
+<circle cx="46" cy="74" r="11" class="bl"/>
+<text x="46" y="78.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<text x="64" y="79" class="fg" font-size="14" font-weight="600">上下文涨满</text>
+<text x="38" y="108" class="mu" font-size="12.5">用量 ≥ triggerTokens</text><text x="38" y="127" class="mu" font-size="12.5">（默认 200K）</text><text x="38" y="146" class="mu" font-size="12.5">每轮结束、每步之间</text><text x="38" y="165" class="mu" font-size="12.5">都会检查</text>
+<line x1="194" y1="124.0" x2="209" y2="124.0" class="ar" stroke-width="1.5"/><path d="M208,119.0 L216,124.0 L208,129.0 Z" class="arf"/>
+<rect x="219" y="50" width="167" height="148" rx="6" class="blb" stroke-width="1.2"/>
+<circle cx="241" cy="74" r="11" class="bl"/>
+<text x="241" y="78.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<text x="259" y="79" class="fg" font-size="14" font-weight="600">后台写笔记</text>
+<text x="233" y="108" class="mu" font-size="12.5">笔记模型写一个新分段</text><text x="233" y="127" class="mu" font-size="12.5">并更新任务卡；</text><text x="233" y="146" class="mu" font-size="12.5">你照常输入，</text><text x="233" y="165" class="mu" font-size="12.5">运行也照常继续</text>
+<line x1="389" y1="124.0" x2="404" y2="124.0" class="ar" stroke-width="1.5"/><path d="M403,119.0 L411,124.0 L403,129.0 Z" class="arf"/>
+<rect x="414" y="50" width="167" height="148" rx="6" class="bx" stroke-width="1.2"/>
+<circle cx="436" cy="74" r="11" class="bl"/>
+<text x="436" y="78.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="454" y="79" class="fg" font-size="14" font-weight="600">在安全点换入</text>
+<text x="428" y="108" class="mu" font-size="12.5">空闲时：立刻应用，</text><text x="428" y="127" class="mu" font-size="12.5">不再调用模型</text><text x="428" y="146" class="mu" font-size="12.5">运行中：在下一步</text><text x="428" y="165" class="mu" font-size="12.5">结束时写入</text>
+<line x1="584" y1="124.0" x2="599" y2="124.0" class="ar" stroke-width="1.5"/><path d="M598,119.0 L606,124.0 L598,129.0 Z" class="arf"/>
+<rect x="609" y="50" width="167" height="148" rx="6" class="acb" stroke-width="1.2"/>
+<circle cx="631" cy="74" r="11" class="bl"/>
+<text x="631" y="78.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<text x="649" y="79" class="fg" font-size="14" font-weight="600">下一次请求</text>
+<text x="623" y="108" class="mu" font-size="12.5">系统提示 + 固定开场</text><text x="623" y="127" class="mu" font-size="12.5">+ 笔记 + 最近消息；</text><text x="623" y="146" class="mu" font-size="12.5">原文仍在会话里，</text><text x="623" y="165" class="mu" font-size="12.5">可用 recall 取回</text>
+<rect x="24" y="218" width="368" height="100" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="40" y="243" class="fg" font-size="13.5" font-weight="600">追赶轮</text>
+<text x="40" y="266" class="mu" font-size="12.5">压缩期间新增的消息超过</text><text x="40" y="285" class="mu" font-size="12.5">keepRecentTokens + carryTokens（5K + 4K）时，</text><text x="40" y="304" class="mu" font-size="12.5">先再总结一轮，保留的尾巴保持很小。</text>
+<rect x="408" y="218" width="368" height="100" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="424" y="243" class="fg" font-size="13.5" font-weight="600">hardTokens 兜底</text>
+<text x="424" y="266" class="mu" font-size="12.5">默认 500K，且不超过窗口的 75%：</text><text x="424" y="285" class="mu" font-size="12.5">等后台任务完成，</text><text x="424" y="304" class="mu" font-size="12.5">或在两步之间就地压缩。</text>
+<text x="24" y="344" class="mu" font-size="12">手动 /compact 和 Pi 自带的压缩，也都交给笔记模型来写。</text>
+</svg>

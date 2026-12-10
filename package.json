@@ -1,0 +1,45 @@
+{
+  "name": "pi-context-logbook",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Context compaction for Pi: a model of your choice (a cheap one works fine) writes append-only notes in the background, the prompt cache stays warm, and originals stay retrievable with recall.",
+  "license": "MIT",
+  "author": "kunkun9527",
+  "homepage": "https://github.com/kunkun9527/pi-context-logbook#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kunkun9527/pi-context-logbook.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kunkun9527/pi-context-logbook/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": ["pi-package", "pi-extension", "pi", "context", "compaction", "prompt-cache", "llm"],
+  "files": ["index.ts", "src", "CHANGELOG.md", "README.md", "LICENSE"],
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "minisearch": "7.2.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@types/node": "^22.10.0",
+    "jiti": "2.7.0",
+    "typebox": "1.3.27",
+    "typescript": "5.9.3"
+  },
+  "pi": { "extensions": ["./index.ts"] }
+}
