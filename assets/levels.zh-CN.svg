@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="330" viewBox="0 0 800 330" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>按上下文用量，什么时候压缩</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+.er{fill:#cf222e}.erb{fill:#ffebe9;stroke:#cf222e}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}
+.er{fill:#f85149}.erb{fill:#3a1418;stroke:#f85149}}
+</style>
+<text x="24" y="30" class="mu" font-size="14">按上下文用量，什么时候压缩</text>
+<rect x="40" y="74" width="110" height="22" rx="0" class="bx" stroke-width="1.2"/>
+<rect x="150" y="74" width="180" height="22" rx="0" class="bx" stroke-width="1.2"/>
+<rect x="330" y="74" width="230" height="22" rx="0" class="blb" stroke-width="1.2"/>
+<rect x="560" y="74" width="182" height="22" rx="0" class="wrb" stroke-width="1.2"/>
+<rect x="742" y="74" width="18" height="22" rx="0" class="erb" stroke-width="1.2"/>
+<line x1="40" y1="69" x2="40" y2="101" class="ar" stroke-width="1.5"/>
+<text x="40" y="63" class="fg" font-size="12" font-weight="600">0</text>
+<line x1="150" y1="69" x2="150" y2="101" class="ar" stroke-width="1.5"/>
+<text x="150" y="63" class="fg" font-size="12" font-weight="600" text-anchor="middle">60K</text>
+<text x="150" y="115" class="mu" font-size="11.5" text-anchor="middle">idleMinTokens</text>
+<line x1="330" y1="69" x2="330" y2="101" class="ar" stroke-width="1.5"/>
+<text x="330" y="63" class="fg" font-size="12" font-weight="600" text-anchor="middle">200K</text>
+<text x="330" y="115" class="mu" font-size="11.5" text-anchor="middle">triggerTokens</text>
+<line x1="560" y1="69" x2="560" y2="101" class="ar" stroke-width="1.5"/>
+<text x="560" y="63" class="fg" font-size="12" font-weight="600" text-anchor="middle">500K</text>
+<text x="560" y="115" class="mu" font-size="11.5" text-anchor="middle">hardTokens</text>
+<line x1="760" y1="69" x2="760" y2="101" class="ar" stroke-width="1.5"/>
+<text x="760" y="63" class="fg" font-size="12" font-weight="600" text-anchor="end">窗口</text>
+<rect x="24" y="132" width="178" height="118" rx="6" class="bx" stroke-width="1.2"/>
+<text x="36" y="155" class="fg" font-size="13" font-weight="600">空闲（默认关）</text>
+<text x="36" y="177" class="mu" font-size="12">一轮结束后空闲 29 分钟，</text><text x="36" y="194" class="mu" font-size="12">且用量 ≥ 60K 就压缩，</text><text x="36" y="211" class="mu" font-size="12">回来时第一次请求很小</text>
+<rect x="213" y="132" width="178" height="118" rx="6" class="blb" stroke-width="1.2"/>
+<text x="225" y="155" class="fg" font-size="13" font-weight="600">后台压缩</text>
+<text x="225" y="177" class="mu" font-size="12">一轮或一步结束时</text><text x="225" y="194" class="mu" font-size="12">用量 ≥ 200K：后台写</text><text x="225" y="211" class="mu" font-size="12">笔记，你照常干活</text>
+<rect x="402" y="132" width="178" height="118" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="414" y="155" class="fg" font-size="13" font-weight="600">兜底</text>
+<text x="414" y="177" class="mu" font-size="12">用量到 500K（不超过</text><text x="414" y="194" class="mu" font-size="12">窗口的 75%）：等后台</text><text x="414" y="211" class="mu" font-size="12">任务，或当场原地压缩</text>
+<rect x="591" y="132" width="178" height="118" rx="6" class="erb" stroke-width="1.2"/>
+<text x="603" y="155" class="fg" font-size="13" font-weight="600">溢出</text>
+<text x="603" y="177" class="mu" font-size="12">请求放不进窗口：只留</text><text x="603" y="194" class="mu" font-size="12">2K，重试一次；仍失败</text><text x="603" y="211" class="mu" font-size="12">就用 Pi 自带的摘要，</text><text x="603" y="228" class="mu" font-size="12">让会话继续</text>
+<text x="24" y="276" class="fg" font-size="13" font-weight="600">和用量无关的情况</text>
+<rect x="24" y="288" width="368" height="30" rx="6" class="bx" stroke-width="1.2"/>
+<text x="36" y="307" class="mu" font-size="12">手动 /compact：立即压缩，要等结果</text>
+<rect x="408" y="288" width="368" height="30" rx="6" class="bx" stroke-width="1.2"/>
+<text x="420" y="307" class="mu" font-size="12">打开会话：估算 ≥ 200K 就先压缩再发送</text>
+</svg>

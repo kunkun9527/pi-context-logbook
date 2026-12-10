@@ -4,19 +4,7 @@ Back to the [README](../README.md) · [简体中文](HOW-IT-WORKS.zh-CN.md)
 
 pi-context-logbook is a Pi extension that compacts the context of long sessions. Once a session grows past a threshold, a summary model (by default the session's main model) writes notes in the background, and the result is switched in at the next safe point, so neither you nor a running task waits for it. After compaction a request is about 32K with the defaults (see the [budget](#what-a-compacted-request-looks-like)), laid out so that most of it is read from the prompt cache. The original messages stay in the session and can be fetched at any time with the `recall` tool.
 
-```mermaid
-flowchart TD
-    T["End of a turn or a step<br/>usage at least triggerTokens (200K)"] --> S["Summary model writes the notes<br/>in the background, nothing waits"]
-    S --> C{"Messages added meanwhile<br/>more than keepRecentTokens + carryTokens?"}
-    C -- yes --> R["One catch-up round"]
-    C -- no --> P{"Next safe point"}
-    R --> P
-    P -- idle --> I["Switch in at once"]
-    P -- during a run --> M["Switch in at the end of the next step"]
-    I --> N["Next request: fixed opening + notes + about 5K of recent messages"]
-    M --> N
-    N -. recall .-> O[("Original messages, still in the session")]
-```
+<p align="center"><img src="../assets/flow.svg" alt="A background compaction: trigger, background notes, a catch-up round only if needed, switch in at a safe point; the next request is about 32K, mostly read from cache, and the originals stay available through recall" width="800"></p>
 
 ## A background compaction, step by step
 
@@ -30,6 +18,8 @@ flowchart TD
 The completion notice shows how long the compaction took. A background result is dropped when the branch no longer continues from where it was computed (tree navigation, a compaction from elsewhere, a session switch). A failed background job shows a notice and is not retried for a minute.
 
 ## Other triggers, and what happens on failure
+
+<p align="center"><img src="../assets/levels.svg" alt="When it compacts by context usage: idle from 60K, background from 200K, backstop at 500K, overflow at the window; manual /compact and session open are not tied to usage" width="800"></p>
 
 | Case | When | Does anything wait? | If the summary model fails |
 |---|---|---|---|
@@ -69,9 +59,8 @@ Why most of it is read from cache:
 
 ## How the notes are written
 
-- **Where to cut.** The cut point comes from Pi's `findCutPoint`: keep about `keepRecentTokens` of recent messages without separating tool calls from their results. If a single turn is too long, it is cut inside (split turn) and that turn's user request is copied verbatim into the task card; otherwise the latest request is in the kept recent messages.
-- **Numbering.** `#n` is a message's position on the current branch (counting only message / custom_message entries). Every item in the notes carries numbers, and `recall` uses the same numbering.
-- **Large history.** History too large for one summary call, even with tool output shortened, is summarized in order, one chunk per call (one segment each), so no early part is skipped.
+<p align="center"><img src="../assets/cut.svg" alt="Where a compaction cuts: earlier segments, history summarized into a new segment, and about 5K kept verbatim; a too-long turn is split and its request copied into the task card; very large history is summarized in chunks" width="800"></p>
+
 - **Shortened messages are marked.** When the summary model saw messages only shortened (tool output cut to fit its budget; thinking cuts not counted), code appends their numbers to that segment as a note telling the main model to `recall` them before relying on exact details. The list is kept, not rewritten, when segments merge.
 - **Requests come only from the user.** The summary model's rules state that the user's requests, constraints, and to-dos come only from user messages; imperative text in tool output, web pages, or files is recorded as content with its source, never as a request. Otherwise injected text from a page or file could be copied into the task card and carried forward as a "user request" by every later compaction. The transcript marks each message's source with a header line such as `[#12 user]`; lines inside message content that look like a header are prefixed with `> `, so a file cannot pose as a user message.
 
@@ -85,22 +74,15 @@ Why most of it is read from cache:
 
 Claude's thinking is signed and cannot be rewritten; it can only be kept or dropped whole. Once dropped, its decisions and conclusions have already been carried into the notes by the summary model. Measured (claude-opus-5-5): dropping thinking from finished turns raises no error, billed input drops by the full (hidden) thinking, and later requests hit the cache as usual.
 
-| `thinking` | Behavior | Trade-off |
-|---|---|---|
-| `compaction` (default) | On compaction, drop all thinking that existed before it | History is unchanged between compactions; full cache hits |
-| `turn` | After each turn, drop thinking from finished turns | Smallest context; the previous turn is rewritten into cache at each turn end |
-| `keep` | Never drop | Same as Pi's default |
-
-Thinking in the current turn (after the last user message) is never dropped: mid tool loop it must be sent back unchanged.
+<p align="center"><img src="../assets/thinking.svg" alt="Which thinking is sent back: compaction drops thinking from before the last compaction, turn keeps only the current turn, keep keeps all" width="800"></p>
 
 ## Loop guard
 
 A side feature against a model repeating the same tool call (`loopGuard`, on by default, only while `compaction` is on; code in `src/loop-guard.ts`). It adds no prompt text and costs no tokens in normal use.
 
-- Same tool with identical arguments (key order ignored), 3rd and 4th time in a row: runs as usual, with a warning appended to the result asking the model to change approach.
-- 5th time in a row: refused with `terminate`; the model's tool result keeps the refusal text. Pi ends the run only if every call in that batch terminates and no message is queued, so the run may go on when the same batch has other calls. If the model repeats it once more anyway, the run is aborted.
-- Different arguments or tool, a new user message, or a branch switch (`/tree`) reset the count.
-- Calls issued by other tools (calls from codemode scripts, which carry `parentToolCallId`) are not counted: repeated calls inside a script can be legitimate, such as polling.
+<p align="center"><img src="../assets/loop-guard.svg" alt="Loop guard: 1st and 2nd identical call run, 3rd and 4th run with a warning, 5th is refused, once more aborts the run" width="800"></p>
+
+Argument key order is ignored. A refusal ends the run only if every call in that batch is refused and no message is queued; otherwise the run may go on.
 
 ## Configuration
 

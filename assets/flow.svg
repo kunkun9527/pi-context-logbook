@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="352" viewBox="0 0 800 352" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>A background compaction</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+.er{fill:#cf222e}.erb{fill:#ffebe9;stroke:#cf222e}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}
+.er{fill:#f85149}.erb{fill:#3a1418;stroke:#f85149}}
+</style>
+<text x="24" y="30" class="mu" font-size="14">A background compaction</text>
+<rect x="24" y="48" width="167" height="124" rx="6" class="bx" stroke-width="1.2"/>
+<circle cx="46" cy="72" r="11" class="bl"/>
+<text x="46" y="76.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<text x="64" y="77" class="fg" font-size="14" font-weight="600">Trigger</text>
+<text x="38" y="104" class="mu" font-size="12.5">end of a turn or step,</text><text x="38" y="123" class="mu" font-size="12.5">usage ≥ triggerTokens</text><text x="38" y="142" class="mu" font-size="12.5">(default 200K)</text>
+<line x1="194" y1="110.0" x2="209" y2="110.0" class="ar" stroke-width="1.5"/><path d="M208,105.0 L216,110.0 L208,115.0 Z" class="arf"/>
+<rect x="219" y="48" width="167" height="124" rx="6" class="blb" stroke-width="1.2"/>
+<circle cx="241" cy="72" r="11" class="bl"/>
+<text x="241" y="76.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<text x="259" y="77" class="fg" font-size="14" font-weight="600">Background notes</text>
+<text x="233" y="104" class="mu" font-size="12.5">the summary model</text><text x="233" y="123" class="mu" font-size="12.5">writes the notes; you</text><text x="233" y="142" class="mu" font-size="12.5">keep typing, the run</text><text x="233" y="161" class="mu" font-size="12.5">keeps going</text>
+<line x1="389" y1="110.0" x2="404" y2="110.0" class="ar" stroke-width="1.5"/><path d="M403,105.0 L411,110.0 L403,115.0 Z" class="arf"/>
+<rect x="414" y="48" width="167" height="124" rx="6" class="wrb" stroke-width="1.2" stroke-dasharray="5 4"/>
+<circle cx="436" cy="72" r="11" class="bl"/>
+<text x="436" y="76.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="454" y="77" class="fg" font-size="14" font-weight="600">Catch-up round</text>
+<text x="428" y="104" class="mu" font-size="12.5">only if over 5K + 4K</text><text x="428" y="123" class="mu" font-size="12.5">was added meanwhile:</text><text x="428" y="142" class="mu" font-size="12.5">one more round</text><text x="428" y="161" class="mu" font-size="12.5">summarizes it first</text>
+<line x1="584" y1="110.0" x2="599" y2="110.0" class="ar" stroke-width="1.5"/><path d="M598,105.0 L606,110.0 L598,115.0 Z" class="arf"/>
+<rect x="609" y="48" width="167" height="124" rx="6" class="bx" stroke-width="1.2"/>
+<circle cx="631" cy="72" r="11" class="bl"/>
+<text x="631" y="76.5" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<text x="649" y="77" class="fg" font-size="14" font-weight="600">Switch in safely</text>
+<text x="623" y="104" class="mu" font-size="12.5">idle: at once,</text><text x="623" y="123" class="mu" font-size="12.5">no model call</text><text x="623" y="142" class="mu" font-size="12.5">mid-run: at the end</text><text x="623" y="161" class="mu" font-size="12.5">of the next step</text>
+<path d="M692.5,174 V186 H297.0 V192" class="ar" fill="none" stroke-width="1.5"/>
+<path d="M292.0,191 L297.0,199 L302.0,191 Z" class="arf"/>
+<rect x="24" y="200" width="546" height="112" rx="6" class="bx" stroke-width="1.2"/>
+<text x="40" y="224" class="fg" font-size="13.5" font-weight="600">Next request: about 32K with the defaults</text>
+<rect x="40" y="236" width="150" height="24" rx="3" class="acb" stroke-width="1.2"/>
+<text x="42" y="276" class="mu" font-size="11.5">system + tools + opening</text>
+<rect x="190" y="236" width="14" height="24" rx="3" class="acb" stroke-width="1.2"/>
+<rect x="204" y="236" width="200" height="24" rx="3" class="acb" stroke-width="1.2"/>
+<text x="206" y="276" class="mu" font-size="11.5">notes: older segments</text>
+<rect x="404" y="236" width="50" height="24" rx="3" class="wrb" stroke-width="1.2"/>
+<text x="406" y="276" class="mu" font-size="11.5">new</text>
+<rect x="454" y="236" width="36" height="24" rx="3" class="wrb" stroke-width="1.2"/>
+<text x="456" y="276" class="mu" font-size="11.5">card</text>
+<rect x="490" y="236" width="64" height="24" rx="3" class="wrb" stroke-width="1.2"/>
+<text x="492" y="276" class="mu" font-size="11.5">recent 5K</text>
+<rect x="40" y="288" width="12" height="12" rx="3" class="acb" stroke-width="1.2"/>
+<text x="58" y="298" class="mu" font-size="12">read from cache</text>
+<rect x="200" y="288" width="12" height="12" rx="3" class="wrb" stroke-width="1.2"/>
+<text x="218" y="298" class="mu" font-size="12">written to cache</text>
+<line x1="572" y1="256.0" x2="588" y2="256.0" class="ar" stroke-width="1.5" stroke-dasharray="3 3"/>
+<path d="M587,251.0 L595,256.0 L587,261.0 Z" class="arf"/>
+<rect x="596" y="200" width="180" height="112" rx="6" class="bx" stroke-width="1.2"/>
+<text x="612" y="224" class="fg" font-size="13.5" font-weight="600">Originals stay</text>
+<text x="612" y="248" class="mu" font-size="12">every message stays</text><text x="612" y="265" class="mu" font-size="12">in the session; recall</text><text x="612" y="282" class="mu" font-size="12">searches them or</text><text x="612" y="299" class="mu" font-size="12">fetches #from–#to</text>
+<text x="24" y="340" class="mu" font-size="12">Other cases (backstop, manual /compact, overflow, session open, idle): see below.</text>
+</svg>

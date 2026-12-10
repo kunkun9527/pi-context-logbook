@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="214" viewBox="0 0 800 214" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>循环保护：同一工具、参数完全相同，连续调用</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+.er{fill:#cf222e}.erb{fill:#ffebe9;stroke:#cf222e}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}
+.er{fill:#f85149}.erb{fill:#3a1418;stroke:#f85149}}
+</style>
+<text x="24" y="30" class="mu" font-size="14">循环保护：同一工具、参数完全相同，连续调用</text>
+<rect x="24" y="50" width="112" height="78" rx="6" class="bx" stroke-width="1.2"/>
+<text x="36" y="76" class="fg" font-size="13.5" font-weight="600">第 1 次</text>
+<text x="36" y="98" class="mu" font-size="12">照常执行</text>
+<line x1="137" y1="89.0" x2="140" y2="89.0" class="ar" stroke-width="1.5"/><path d="M139,84.0 L147,89.0 L139,94.0 Z" class="arf"/>
+<rect x="148" y="50" width="112" height="78" rx="6" class="bx" stroke-width="1.2"/>
+<text x="160" y="76" class="fg" font-size="13.5" font-weight="600">第 2 次</text>
+<text x="160" y="98" class="mu" font-size="12">照常执行</text>
+<line x1="261" y1="89.0" x2="264" y2="89.0" class="ar" stroke-width="1.5"/><path d="M263,84.0 L271,89.0 L263,94.0 Z" class="arf"/>
+<rect x="272" y="50" width="112" height="78" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="284" y="76" class="fg" font-size="13.5" font-weight="600">第 3 次</text>
+<text x="284" y="98" class="mu" font-size="12">照常执行，</text><text x="284" y="115" class="mu" font-size="12">附一句警告</text>
+<line x1="385" y1="89.0" x2="388" y2="89.0" class="ar" stroke-width="1.5"/><path d="M387,84.0 L395,89.0 L387,94.0 Z" class="arf"/>
+<rect x="396" y="50" width="112" height="78" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="408" y="76" class="fg" font-size="13.5" font-weight="600">第 4 次</text>
+<text x="408" y="98" class="mu" font-size="12">照常执行，</text><text x="408" y="115" class="mu" font-size="12">附一句警告</text>
+<line x1="509" y1="89.0" x2="512" y2="89.0" class="ar" stroke-width="1.5"/><path d="M511,84.0 L519,89.0 L511,94.0 Z" class="arf"/>
+<rect x="520" y="50" width="112" height="78" rx="6" class="erb" stroke-width="1.2"/>
+<text x="532" y="76" class="fg" font-size="13.5" font-weight="600">第 5 次</text>
+<text x="532" y="98" class="mu" font-size="12">拒绝</text><text x="532" y="115" class="mu" font-size="12">（terminate）</text>
+<line x1="633" y1="89.0" x2="636" y2="89.0" class="ar" stroke-width="1.5"/><path d="M635,84.0 L643,89.0 L635,94.0 Z" class="arf"/>
+<rect x="644" y="50" width="112" height="78" rx="6" class="erb" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="656" y="76" class="fg" font-size="13.5" font-weight="600">再来一次</text>
+<text x="656" y="98" class="mu" font-size="12">中止运行</text>
+<text x="24" y="160" class="fg" font-size="13" font-weight="600">什么时候重新计数</text>
+<text x="24" y="182" class="mu" font-size="12">工具或参数不同、来了新的用户消息、切换分支（/tree）时，都重新计数。</text><text x="24" y="200" class="mu" font-size="12">codemode 脚本里发出的调用不计数：脚本里的重复调用可能是正常的，比如轮询。</text>
+</svg>

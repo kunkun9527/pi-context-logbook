@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="276" viewBox="0 0 800 276" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>Where a compaction cuts</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+.er{fill:#cf222e}.erb{fill:#ffebe9;stroke:#cf222e}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}
+.er{fill:#f85149}.erb{fill:#3a1418;stroke:#f85149}}
+</style>
+<text x="24" y="30" class="mu" font-size="14">Where a compaction cuts</text>
+<text x="24" y="52" class="mu" font-size="12">in earlier segments</text>
+<rect x="24" y="62" width="34" height="30" rx="3" class="bx" stroke-width="1.2"/>
+<rect x="62" y="62" width="22" height="30" rx="3" class="bx" stroke-width="1.2"/>
+<rect x="88" y="62" width="46" height="30" rx="3" class="bx" stroke-width="1.2"/>
+<rect x="138" y="62" width="28" height="30" rx="3" class="bx" stroke-width="1.2"/>
+<rect x="170" y="62" width="38" height="30" rx="3" class="bx" stroke-width="1.2"/>
+<rect x="212" y="62" width="30" height="30" rx="3" class="bx" stroke-width="1.2"/>
+<text x="250" y="52" class="mu" font-size="12">summarized into a new segment</text>
+<rect x="250" y="62" width="26" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="280" y="62" width="52" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="336" y="62" width="30" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="370" y="62" width="22" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="396" y="62" width="60" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="460" y="62" width="34" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="498" y="62" width="28" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="530" y="62" width="40" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<rect x="574" y="62" width="30" height="30" rx="3" class="blb" stroke-width="1.2"/>
+<text x="612" y="52" class="mu" font-size="12">kept verbatim (~5K)</text>
+<rect x="612" y="62" width="30" height="30" rx="3" class="acb" stroke-width="1.2"/>
+<rect x="646" y="62" width="44" height="30" rx="3" class="acb" stroke-width="1.2"/>
+<rect x="694" y="62" width="24" height="30" rx="3" class="acb" stroke-width="1.2"/>
+<rect x="722" y="62" width="48" height="30" rx="3" class="acb" stroke-width="1.2"/>
+<line x1="607" y1="54" x2="607" y2="100" class="ar" stroke-width="2" stroke-dasharray="4 3"/>
+<text x="607" y="118" class="fg" font-size="12" font-weight="600" text-anchor="middle">cut point (Pi's findCutPoint)</text>
+<text x="607" y="135" class="mu" font-size="12" text-anchor="middle">never between a tool call and its result</text>
+<rect x="24" y="150" width="368" height="92" rx="6" class="bx" stroke-width="1.2"/>
+<text x="40" y="173" class="fg" font-size="13" font-weight="600">One turn too long</text>
+<text x="40" y="195" class="mu" font-size="12">The cut goes inside the turn (split turn),</text><text x="40" y="212" class="mu" font-size="12">and that turn's user request is copied</text><text x="40" y="229" class="mu" font-size="12">verbatim into the task card.</text>
+<rect x="408" y="150" width="368" height="92" rx="6" class="bx" stroke-width="1.2"/>
+<text x="424" y="173" class="fg" font-size="13" font-weight="600">History too large for one call</text>
+<text x="424" y="195" class="mu" font-size="12">Summarized in order, one chunk per call</text><text x="424" y="212" class="mu" font-size="12">and one segment each, so no early part</text><text x="424" y="229" class="mu" font-size="12">is skipped.</text>
+<text x="24" y="264" class="mu" font-size="12">#n is a message's position on the current branch; the notes and recall use the same numbers.</text>
+</svg>

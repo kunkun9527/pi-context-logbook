@@ -6,12 +6,14 @@
 .bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
 .wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
 .ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+.er{fill:#cf222e}.erb{fill:#ffebe9;stroke:#cf222e}
 @media (prefers-color-scheme: dark){
 .fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
 .ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
 .bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
 .wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
-.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}
+.er{fill:#f85149}.erb{fill:#3a1418;stroke:#f85149}}
 </style>
 <text x="24" y="30" class="mu" font-size="14">What you get</text>
 <rect x="24" y="48" width="240" height="108" rx="6" class="bx" stroke-width="1.2"/>

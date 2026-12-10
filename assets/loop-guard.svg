@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="214" viewBox="0 0 800 214" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Helvetica, Arial, sans-serif" role="img">
+<title>Loop guard: the same tool with identical arguments, in a row</title>
+<style>
+.fg{fill:#1f2328}.mu{fill:#59636e}.bx{fill:#f6f8fa;stroke:#d0d7de}
+.ac{fill:#1a7f37}.acb{fill:#dafbe1;stroke:#1a7f37}
+.bl{fill:#0969da}.blb{fill:#ddf4ff;stroke:#0969da}
+.wr{fill:#9a6700}.wrb{fill:#fff8c5;stroke:#bf8700}
+.ar{stroke:#8c959f}.arf{fill:#8c959f}.tr{fill:#eaeef2}
+.er{fill:#cf222e}.erb{fill:#ffebe9;stroke:#cf222e}
+@media (prefers-color-scheme: dark){
+.fg{fill:#e6edf3}.mu{fill:#9198a1}.bx{fill:#151b23;stroke:#3d444d}
+.ac{fill:#3fb950}.acb{fill:#0f2d1a;stroke:#3fb950}
+.bl{fill:#4493f8}.blb{fill:#0d2240;stroke:#4493f8}
+.wr{fill:#d29922}.wrb{fill:#2e2410;stroke:#d29922}
+.ar{stroke:#6e7681}.arf{fill:#6e7681}.tr{fill:#262c36}
+.er{fill:#f85149}.erb{fill:#3a1418;stroke:#f85149}}
+</style>
+<text x="24" y="30" class="mu" font-size="14">Loop guard: the same tool with identical arguments, in a row</text>
+<rect x="24" y="50" width="112" height="78" rx="6" class="bx" stroke-width="1.2"/>
+<text x="36" y="76" class="fg" font-size="13.5" font-weight="600">1st</text>
+<text x="36" y="98" class="mu" font-size="12">runs</text>
+<line x1="137" y1="89.0" x2="140" y2="89.0" class="ar" stroke-width="1.5"/><path d="M139,84.0 L147,89.0 L139,94.0 Z" class="arf"/>
+<rect x="148" y="50" width="112" height="78" rx="6" class="bx" stroke-width="1.2"/>
+<text x="160" y="76" class="fg" font-size="13.5" font-weight="600">2nd</text>
+<text x="160" y="98" class="mu" font-size="12">runs</text>
+<line x1="261" y1="89.0" x2="264" y2="89.0" class="ar" stroke-width="1.5"/><path d="M263,84.0 L271,89.0 L263,94.0 Z" class="arf"/>
+<rect x="272" y="50" width="112" height="78" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="284" y="76" class="fg" font-size="13.5" font-weight="600">3rd</text>
+<text x="284" y="98" class="mu" font-size="12">runs, with a</text><text x="284" y="115" class="mu" font-size="12">warning</text>
+<line x1="385" y1="89.0" x2="388" y2="89.0" class="ar" stroke-width="1.5"/><path d="M387,84.0 L395,89.0 L387,94.0 Z" class="arf"/>
+<rect x="396" y="50" width="112" height="78" rx="6" class="wrb" stroke-width="1.2"/>
+<text x="408" y="76" class="fg" font-size="13.5" font-weight="600">4th</text>
+<text x="408" y="98" class="mu" font-size="12">runs, with a</text><text x="408" y="115" class="mu" font-size="12">warning</text>
+<line x1="509" y1="89.0" x2="512" y2="89.0" class="ar" stroke-width="1.5"/><path d="M511,84.0 L519,89.0 L511,94.0 Z" class="arf"/>
+<rect x="520" y="50" width="112" height="78" rx="6" class="erb" stroke-width="1.2"/>
+<text x="532" y="76" class="fg" font-size="13.5" font-weight="600">5th</text>
+<text x="532" y="98" class="mu" font-size="12">refused</text><text x="532" y="115" class="mu" font-size="12">(terminate)</text>
+<line x1="633" y1="89.0" x2="636" y2="89.0" class="ar" stroke-width="1.5"/><path d="M635,84.0 L643,89.0 L635,94.0 Z" class="arf"/>
+<rect x="644" y="50" width="112" height="78" rx="6" class="erb" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="656" y="76" class="fg" font-size="13.5" font-weight="600">once more</text>
+<text x="656" y="98" class="mu" font-size="12">run aborted</text>
+<text x="24" y="160" class="fg" font-size="13" font-weight="600">The count starts over</text>
+<text x="24" y="182" class="mu" font-size="12">on a different tool or different arguments, a new user message, or a branch switch (/tree).</text><text x="24" y="200" class="mu" font-size="12">Calls made from inside codemode scripts are not counted: repeating there can be legitimate, such as polling.</text>
+</svg>
