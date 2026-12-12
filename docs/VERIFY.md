@@ -100,7 +100,7 @@ Pi 1.9.0 (Pi-Bolt 1.4.1 build), Claude through the same local proxy. Summary mod
 **Results**:
 
 - 5 compactions inside the one run, no interruption. The first was a background result plus one catch-up round (path `mixed`); the other 4 used the reused request (path `main-cache`).
-- Single-round note calls read 33.3K–33.8K of about 64K input from cache (52%). The cached part is the whole latest main request; the uncached part is the file the last step had just read, which no request had sent yet, plus the note instruction (about 3K). With the default 200K trigger the uncached share is the same one step, so the cached share is far larger.
+- Single-round note calls read 33.3K–33.8K of about 64K input from cache (52%). The uncached part is about the size of the file the last step had just read (no request had sent it yet) plus the note instruction (about 3K).
 - The final table had the line, node, and code of all 8 files **correct**, although files 1–7 had been compacted away by then.
 - The proxy reports no cache writes (`cacheWrite` 0 throughout), so the cache-read share is computed over uncached input plus cache reads.
 

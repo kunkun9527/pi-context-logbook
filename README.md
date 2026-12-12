@@ -37,9 +37,9 @@ Notes:
 
 <p align="center"><img src="assets/cache.svg" alt="Between two compactions the prefix is byte-identical; cache hits on the first request after a compaction rose from 26–39% to 85–88%" width="800"></p>
 
-Between two compactions the prefix (system prompt, a fixed opening and the notes written so far) stays byte-identical and is read from cache; only the new segment, the task card and the recent messages are written. In real-provider tests the first request after a compaction hit the cache 85–88% (26–39% before the fixed opening was added), and turns without a compaction hit 97–100%.
+With Pi 1.7 or later and the same notes model as the active main model, writing the notes can reuse the main request’s prompt-cache prefix. See [when it reuses the request and when it falls back](docs/HOW-IT-WORKS.md#how-the-note-call-uses-the-prompt-cache).
 
-Writing the notes is cache-friendly too: with Pi 1.7 or later and the notes model left as the main model, the note call replays the latest main request and appends only the new messages and the note instruction, so the prefix the main conversation already cached is read from cache. In a real run 4 of 5 compactions took this path. Different models, a rewritten branch, overflow compaction, or a failed call fall back to a standalone transcript. See [when it reuses the request and when it falls back](docs/HOW-IT-WORKS.md#how-the-note-call-uses-the-prompt-cache).
+Between two compactions the prefix (system prompt, a fixed opening and the notes written so far) stays byte-identical and is read from cache; only the new segment, the task card and the recent messages are written. In real-provider tests the first request after a compaction hit the cache 85–88% (26–39% before the fixed opening was added), and turns without a compaction hit 97–100%.
 
 ## Commands
 
@@ -77,7 +77,7 @@ Checked on 2026-12-10 against billion-context 0.1.219 and pi-blackhole 0.5.20, f
 | | pi-context-logbook | billion-context | pi-blackhole |
 | --- | --- | --- | --- |
 | When it compacts | In the background once the threshold is reached; notes are switched in when Pi is idle or between two steps of a run | The main model calls compression tools itself, in its own turns, as the context grows; a backstop fires when the input exceeds the window | When a run ends past the threshold, and on Pi's own triggers (overflow, `/compact`) |
-| Who writes the summary | A model you choose: the main model by default (reusing the main request's cache), or a cheaper one | The session's main model | A deterministic extractor, with no model call; three background workers (separate model calls) add observations |
+| Who writes the summary | A model you choose: the main model by default, or a cheaper one | The session's main model | A deterministic extractor, with no model call; three background workers (separate model calls) add observations |
 | Cache after compaction | Notes are only appended; the first request after a compaction hit the cache 85–88% in real-provider tests | Described as prefix-cache friendly (no figure checked here) | By default the old conversation is replaced by one block; append mode is opt-in |
 | Original messages | Stay in the session; fetched with `recall` | Restored with `decompress`, searched with `search_context` | `recall` searches the raw session file |
 | Fixed prompt added to every request (measured) | 234 | 4,009, of which 1,969 are built-in subagent tools that can be turned off | 510 |
