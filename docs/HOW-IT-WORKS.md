@@ -131,7 +131,7 @@ Settings live in `~/.pi/agent/context-logbook.json` and are edited through `/ctx
 
 | Field | Default | Description |
 |---|---|---|
-| `model` | `main` | Model that writes the notes: `main` is the session's main model at the time (under a virtual model, the physical model that answered last); or `provider/id`, e.g. a cheaper model |
+| `model` | `main` | Model that writes the notes: `main` is the session's main model at the time (under a virtual model, the physical model that answered last); or `provider/id`, e.g. a cheaper model, which cannot reuse the main request's cache |
 | `thinking` | `compaction` | See [Old thinking](#old-thinking) |
 | `cacheAnchor` | `true` | Cache breakpoint on the last note segment (Claude, Responses / Anthropic formats); skipped when the request already has 4 breakpoints, 1h TTL when the request uses one |
 
@@ -144,7 +144,7 @@ Settings live in `~/.pi/agent/context-logbook.json` and are edited through `/ctx
 
 ## Why these defaults
 
-A replay of 30 days of real sessions under Claude subscription usage accounting (cache reads free, cache writes at the input rate; reverse-engineered, not published by Anthropic) found usage lowest at a 150K–200K trigger, and flat within about 3% from 100K to 300K. By default the notes are written by the session's main model, so session content stays with the provider already in use and works for anyone without extra setup.
+A replay of 30 days of real sessions under Claude subscription usage accounting (cache reads free, cache writes at the input rate; reverse-engineered, not published by Anthropic) found usage lowest at a 150K–200K trigger, and flat within about 3% from 100K to 300K. By default the notes are written by the session's main model, so session content stays with the provider already in use and works for anyone without extra setup; on Pi 1.7 or later the note call also reuses the main request's cache (see [above](#how-the-note-call-uses-the-prompt-cache)).
 
 ## Development and verification
 

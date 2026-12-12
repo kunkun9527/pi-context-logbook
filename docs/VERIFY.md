@@ -1,6 +1,6 @@
 # Real-provider tests
 
-Environment: Pi 1.7.0, Claude through a local proxy that moves the system prompt after the first user message. 2026-12-02.
+Environment for sections 1–6: Pi 1.7.0, Claude through a local proxy that moves the system prompt after the first user message, 2026-12-02. Section 7 ran later on Pi 1.9.0 and lists its own environment.
 
 Sections 1–5 ran before the extension's text was translated to English, so the prompts, labels, and notices quoted there were Chinese at the time; section 6 uses the English version.
 
