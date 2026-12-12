@@ -10,7 +10,7 @@
 
 <p align="center"><img src="assets/features.svg" alt="Features: runs in the background, cache hits after compaction, originals one call away, no history left out, your requirements survive, light and easy to undo" width="800"></p>
 
-Context compaction for the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent). When the context reaches a threshold, older messages are written up as notes in the background and switched in at the next safe point: when Pi is idle, or between two steps of a run. Notes are only appended, so the prefix before them stays cached. The original messages stay in the session, and the model can fetch them with `recall`. The notes are written by the session's main model by default, and on Pi 1.7 or later that note call reuses the main conversation's prompt cache. A cheaper model can be picked in `/ctx-settings`, but it cannot use that cache and sends the transcript as a new, uncached request (the tests below used Claude Haiku 5.5).
+Context compaction for the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent). When the context reaches a threshold, older messages are written up as notes in the background and switched in at the next safe point: when Pi is idle, or between two steps of a run. Notes are only appended, so the prefix before them stays cached. The original messages stay in the session, and the model can fetch them with `recall`. The notes are written by the session's main model by default; to save cost, pick a cheaper one in `/ctx-settings` (the tests below used Claude Haiku 5.5).
 
 ## Install
 

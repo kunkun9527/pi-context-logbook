@@ -10,7 +10,7 @@
 
 <p align="center"><img src="assets/features.zh-CN.svg" alt="特点：后台压缩、压缩后缓存照样命中、原文随时取回、再长的历史也不漏、你的要求不会被压丢、轻量随时退回" width="800"></p>
 
-[Pi coding agent](https://github.com/earendil-works/pi-coding-agent) 的上下文压缩扩展。上下文涨到阈值时，后台把旧消息写成笔记，等到安全点再换上去：Pi 空闲时，或运行中两步之间。笔记只往后追加，前面的前缀照样命中缓存；原始消息一直留在会话里，模型随时可以用 `recall` 取回。笔记默认由会话的主模型来写，在 Pi 1.7 及以上，这次写笔记的调用会复用主对话的提示缓存。也可以在 `/ctx-settings` 里换成更便宜的模型，但它用不上这份缓存，转录稿要作为一次没有缓存的新请求发出（下面的实测用的是 Claude Haiku 5.5）。
+[Pi coding agent](https://github.com/earendil-works/pi-coding-agent) 的上下文压缩扩展。上下文涨到阈值时，后台把旧消息写成笔记，等到安全点再换上去：Pi 空闲时，或运行中两步之间。笔记只往后追加，前面的前缀照样命中缓存；原始消息一直留在会话里，模型随时可以用 `recall` 取回。笔记默认由会话的主模型来写；想省钱的话，可以在 `/ctx-settings` 里换成更便宜的模型（下面的实测用的就是 Claude Haiku 5.5）。
 
 ## 安装
 
