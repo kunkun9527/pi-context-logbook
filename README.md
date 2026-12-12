@@ -37,7 +37,7 @@ Notes:
 
 <p align="center"><img src="assets/cache.svg" alt="Between two compactions the prefix is byte-identical; cache hits on the first request after a compaction rose from 26–39% to 85–88%" width="800"></p>
 
-With Pi 1.7 and the same notes model as the active main model, writing the notes can reuse the main request’s prompt-cache prefix. See [when it reuses the request and when it falls back](docs/HOW-IT-WORKS.md#how-the-note-call-uses-the-prompt-cache).
+With Pi 1.7 or later and the same notes model as the active main model, writing the notes can reuse the main request’s prompt-cache prefix. See [when it reuses the request and when it falls back](docs/HOW-IT-WORKS.md#how-the-note-call-uses-the-prompt-cache).
 
 Between two compactions the prefix (system prompt, a fixed opening and the notes written so far) stays byte-identical and is read from cache; only the new segment, the task card and the recent messages are written. In real-provider tests the first request after a compaction hit the cache 85–88% (26–39% before the fixed opening was added), and turns without a compaction hit 97–100%.
 

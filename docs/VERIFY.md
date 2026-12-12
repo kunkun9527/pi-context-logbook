@@ -91,6 +91,19 @@ Defaults (trigger 200K, summary model `claude-haiku-5-5`), no `context-budget.js
 - The notes message starts with the English preamble; the card uses the English section headings and correctly says the file was fully read, the SECRET is ORCHID-5521 at row 741, VERSION is 9.4.2, and nothing is outstanding.
 - Asked without tools for the SECRET, the file, and the rules, the main model answered all three correctly (request input 22,020).
 
+## 7. Notes reuse the main request's cache (claude-haiku-5-5, thinking low, 2026-12-12)
+
+Pi 1.9.0 (Pi-Bolt 1.4.1 build), Claude through the same local proxy. Summary model `main`, so the note request replays the latest main request and appends the new messages and the note instruction. Config scaled down as in section 3: `triggerTokens` 30K, `hardTokens` 45K, `keepRecentTokens` 8K, `segmentTokens` 1.5K, `cardTokens` 800.
+
+**Method**: one print-mode prompt reads 8 log files in full, one per step (about 28K tokens each in the provider's count), finds the single ERROR line in each, then prints a table.
+
+**Results**:
+
+- 5 compactions inside the one run, no interruption. The first was a background result plus one catch-up round (path `mixed`); the other 4 used the reused request (path `main-cache`).
+- Single-round note calls read 33.3K–33.8K of about 64K input from cache (52%). The cached part is the whole latest main request; the uncached part is the file the last step had just read, which no request had sent yet, plus the note instruction (about 3K). With the default 200K trigger the uncached share is the same one step, so the cached share is far larger.
+- The final table had the line, node, and code of all 8 files **correct**, although files 1–7 had been compacted away by then.
+- The proxy reports no cache writes (`cacheWrite` 0 throughout), so the cache-read share is computed over uncached input plus cache reads.
+
 ## Not covered
 
 - Segment merging: unit tests only. In both runs the 6 segments totalled only about 1.4K, below the minimum merge threshold of 2000.

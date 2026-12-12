@@ -1,6 +1,6 @@
 {
   "name": "pi-context-logbook",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Context compaction for Pi: a model of your choice (a cheap one works fine) writes append-only notes in the background, the prompt cache stays warm, and originals stay retrievable with recall.",
   "license": "MIT",
