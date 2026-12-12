@@ -17,6 +17,15 @@ pi-context-logbook is a Pi extension that compacts the context of long sessions.
 
 The completion notice shows how long the compaction took. A background result is dropped when the branch no longer continues from where it was computed (tree navigation, a compaction from elsewhere, a session switch). A failed background job shows a notice and is not retried for a minute.
 
+## How the note call uses the prompt cache
+
+With the same provider and model ID, Pi 1.7 can reuse the last actual main request after the outbound view has run. The note request keeps the system messages, tools, original message order and content, session ID, reasoning and cache options. It appends the new on-branch messages and one user instruction containing the note rules and a compact `#n @position role "preview"` map. Only the selected range goes into the new segment; the preserved tail informs the card. Note calls use their own cancellation signal and, like Pi's cache warmer, disable server-side conversation continuation so they cannot advance the main conversation. The prompt cache key stays in use.
+
+The default window for reuse is four minutes, or 55 minutes with explicit long retention. An older Pi without the capture hooks, a different model, disabled caching, a rewritten or unmappable branch, overflow, or a request estimated not to fit uses the existing standalone transcript. For safety, a suffix with new images also falls back rather than bypassing Pi's image setting, as do Mistral Conversations requests, whose continuation cannot be isolated this way. A failed replay or attempted tool call falls back immediately; missing tags get one retry before falling back. Merging note segments always uses the original standalone request.
+
+The main payload hook runs again for a replay, including Logbook's cache anchor. Provider serialization, other payload hooks, proxies, cache breakpoint placement and expiry still determine actual hits. A successful compaction notification and `/ctx-status` show the path and note cache-read share: cache reads divided by uncached input plus cache reads and writes. The share includes recorded note attempts, not segment merges; it is unknown when the provider does not report input usage.
+
+
 ## Other triggers, and what happens on failure
 
 <p align="center"><img src="../assets/levels.svg" alt="When it compacts by context usage: idle from 60K, background from 200K, backstop at 500K, overflow at the window; manual /compact and session open are not tied to usage" width="800"></p>

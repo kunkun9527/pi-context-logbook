@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Reuse the recent main request for same-model notes on compatible Pi versions; keep the standalone transcript as a fallback.
+- Show the final note path and its cache-read share in compaction notifications and `/ctx-status`.
+
 ## [0.1.0] - 2026-12-10
 
 First public release.
