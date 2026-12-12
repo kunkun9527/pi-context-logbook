@@ -26,6 +26,8 @@ export interface BudgetDetails {
   /** Messages older than this (ms) existed when the compaction was planned; with
    *  thinking=compaction their thinking is dropped. Absent in older entries: the entry time is used. */
   cutoff?: number;
+  notesPath?: "main-cache" | "transcript" | "transcript-fallback" | "mixed";
+  notesCacheRead?: number;
 }
 
 export function isBudgetDetails(d: unknown): d is BudgetDetails {

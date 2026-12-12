@@ -3,13 +3,14 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { applyAnchor } from "./src/anchor.ts";
-import { addUsage, estimateBranchTokens, planCompaction, registryCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
+import { addUsage, estimateBranchTokens, noteCacheRead, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
 import { loadConfig, type BudgetConfig } from "./src/config.ts";
 import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
 import { fetchRange, search } from "./src/recall.ts";
 import { registerLoopGuard } from "./src/loop-guard.ts";
 import { latestState, type BudgetDetails } from "./src/state.ts";
+import { captureRequests } from "./src/request-snapshot.ts";
 import { buildView } from "./src/view.ts";
 
 const TAG = "[context-logbook]";
@@ -39,6 +40,7 @@ export default function (pi: ExtensionAPI) {
   const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
   const resetLoopGuard = registerLoopGuard(pi, () => loopGuardOn(cfg));
   let compacting = false;
+  const requests = captureRequests();
 
   const details = (ctx: ExtensionContext): BudgetDetails | undefined => latestState(ctx.sessionManager.getBranch())?.details;
 
@@ -76,8 +78,10 @@ export default function (pi: ExtensionAPI) {
     reload(ctx);
     showStatus(ctx);
     checkOnFirstInput = true;
+    requests.start(ctx);
   });
   pi.on("session_shutdown", async () => {
+    requests.close();
     clearIdle();
     cancelBackground();
   });
@@ -85,7 +89,7 @@ export default function (pi: ExtensionAPI) {
     clearIdle();
     preparing = false;
   });
-  pi.on("before_provider_request", async () => clearIdle());
+  pi.on("before_provider_request", async () => { if (!noteRequest.getStore()) clearIdle(); });
 
   // Outbound view: summary as separate parts; drop closed-turn thinking.
   pi.on("context", async (event, ctx) => {
@@ -94,7 +98,16 @@ export default function (pi: ExtensionAPI) {
     return view ? { messages: view.messages } : undefined;
   });
 
+  pi.on("context_with_system", async (_event, ctx) => {
+    if (!cfg.compaction) return;
+    const segments = details(ctx)?.segments;
+    const anchor = cfg.cacheAnchor && /claude/i.test(ctx.model?.id ?? "") ? segments?.at(-1)?.id : undefined;
+    requests.mark(ctx, anchor);
+  });
+
   pi.on("before_provider_request", async (event, ctx) => {
+    const note = noteRequest.getStore();
+    if (note) return note.anchor === undefined ? undefined : applyAnchor(event.payload, note.anchor).payload;
     if (!cfg.compaction || !cfg.cacheAnchor || !/claude/i.test(ctx.model?.id ?? "")) return;
     const d = details(ctx);
     const last = d?.segments[d.segments.length - 1];
@@ -103,36 +116,31 @@ export default function (pi: ExtensionAPI) {
   });
 
   /** Summary-model caller (with optional /compact instructions) and the transcript budget. */
-  const summaryCaller = (ctx: ExtensionContext, customInstructions?: string): { call: CallModel; inputBudget: number } => {
+  const summaryCaller = (ctx: ExtensionContext, branch: SessionEntry[], plan: CompactPlan, overflow = false, customInstructions?: string) => {
     const model = summaryModel(ctx, cfg.model);
     if (!model) throw new Error(cfg.model === "main" ? "no usable main model yet (none selected, or a virtual one that has not answered); pick a summary model in /ctx-settings" : `summary model not found: ${cfg.model}`);
-    let call: CallModel = registryCaller(ctx, model);
-    if (customInstructions?.trim()) {
-      const base = call;
-      // Instructions on how to write these notes are not a task: keep them out of the card unless they state one for the ongoing work.
-      call = (system, user, max, sig) =>
-        base(
-          system,
-          `${user}\n\n## Additional user instructions for this compaction\nFollow them when writing these notes. They are about this compaction only: do not record them as a user request, constraint, or to-do, unless they state one for the ongoing work itself.\n\n${customInstructions}`,
-          max,
-          sig,
-        );
-    }
+    const withInstructions = (base: CallModel): CallModel => customInstructions?.trim()
+      ? (system, user, max, sig) => base(system,
+        `${user}\n\n## Additional user instructions for this compaction\nFollow them when writing these notes. They are about this compaction only: do not record them as a user request, constraint, or to-do, unless they state one for the ongoing work itself.\n\n${customInstructions}`,
+        max, sig)
+      : base;
+    const replay = replayCaller(ctx, model, branch, requests.latest(), overflow)?.(plan);
     // The transcript is rendered to fit this budget (long tool outputs shortened first).
-    return { call, inputBudget: Math.min(400_000, Math.floor((model.contextWindow || 128_000) * 0.6)) };
+    return { call: withInstructions(registryCaller(ctx, model)), reuse: replay && withInstructions(replay),
+      inputBudget: Math.min(400_000, Math.floor((model.contextWindow || 128_000) * 0.6)) };
   };
 
   /** Plan and write a compaction now. Throws with a readable message.
    *  `urgent` (overflow / mid-run): if the kept recent part leaves nothing to
    *  summarize, keep less; and retry the summary model once on failure. */
-  const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string): Promise<Ready> => {
-    const { call, inputBudget } = summaryCaller(ctx, customInstructions);
+  const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string, overflow = false): Promise<Ready> => {
     const plan = planCompaction(branch, cfg.keepRecentTokens) ?? (urgent ? planCompaction(branch, 2_000) : undefined);
     if (!plan) throw new Error("nothing to compact (recent history is within the keep-recent size)");
+    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, overflow, customInstructions);
     const started = Date.now();
     let out: CompactOutcome;
     try {
-      out = await runCompaction(plan, cfg, call, inputBudget, signal);
+      out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse);
     } catch (e) {
       if (!urgent || signal?.aborted) throw e;
       out = await runCompaction(plan, cfg, call, inputBudget, signal);
@@ -147,23 +155,28 @@ export default function (pi: ExtensionAPI) {
     const plan = planCompaction(branch, cfg.keepRecentTokens, { firstKeptEntryId: r.plan.firstKeptEntryId, details: r.out.details });
     if (!plan) return r;
     const started = Date.now();
-    const { call, inputBudget } = summaryCaller(ctx);
-    const out = await runCompaction(plan, cfg, call, inputBudget, signal);
+    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
+    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse);
+    const noteUsage = addUsage(r.out.noteUsage, out.noteUsage);
+    out.details.notesCacheRead = noteCacheRead(noteUsage);
+    if (r.out.details.notesPath !== out.details.notesPath) out.details.notesPath = "mixed";
     return {
       ...r,
       plan,
-      out: { ...out, merged: r.out.merged || out.merged, usage: addUsage(r.out.usage, out.usage) },
+      out: { ...out, merged: r.out.merged || out.merged, usage: addUsage(r.out.usage, out.usage), noteUsage },
       ms: r.ms + Date.now() - started,
       rounds: r.rounds + 1,
     };
   };
+
+  const notesLabel = (d: BudgetDetails) => `${d.notesPath ?? "unknown path"} · cache read ${d.notesCacheRead === undefined ? "unknown" : `${d.notesCacheRead}%`}`;
 
   const notifyDone = (ctx: ExtensionContext, r: Ready) => {
     if (!ctx.hasUI) return;
     const d = r.out.details;
     const segTokens = d.segments.reduce((n, s) => n + estimateTextTokens(s.text), 0);
     const how = r.background ? ` in the background${r.rounds > 1 ? ` (+${r.rounds - 1} catch-up round)` : ""}` : "";
-    ctx.ui.notify(`${TAG} compacted #${r.from}–#${r.plan.to}: notes ${d.segments.length} seg ~${segTokens} tokens, card ~${estimateTextTokens(d.card)}${r.out.merged ? " (merged)" : ""}, took ${Math.round(r.ms / 1000)}s${how}`, "info");
+    ctx.ui.notify(`${TAG} compacted #${r.from}–#${r.plan.to}: notes ${d.segments.length} seg ~${segTokens} tokens, card ~${estimateTextTokens(d.card)}${r.out.merged ? " (merged)" : ""}, took ${Math.round(r.ms / 1000)}s${how}; ${notesLabel(d)}`, "info");
   };
 
   // Background compaction: started once usage reaches the trigger, never blocks;
@@ -211,8 +224,8 @@ export default function (pi: ExtensionAPI) {
     const self = { baseId, ctrl, promise: Promise.resolve() };
     self.promise = (async () => {
       try {
-        const { call, inputBudget } = summaryCaller(ctx);
-        const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal);
+        const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
+        const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal, reuse);
         if (ctrl.signal.aborted) return;
         let r: Ready = { baseId, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: true };
         const now = ctx.sessionManager.getBranch();
@@ -263,7 +276,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (!r) {
         cancelBackground();
-        r = await compactNow(ctx, event.branchEntries, overflow, event.signal, custom);
+        r = await compactNow(ctx, event.branchEntries, overflow, event.signal, custom, overflow);
       }
       notifyDone(ctx, r);
       const { type: _type, ...compaction } = compactionEntry(r);
@@ -314,6 +327,7 @@ export default function (pi: ExtensionAPI) {
 
   // A compaction from elsewhere (manual, Pi's own, another branch) makes a pending result stale.
   pi.on("session_compact", async (_e, ctx) => {
+    requests.clear();
     clearIdle();
     const branch = ctx.sessionManager.getBranch();
     if (ready && !isValid(ready, branch)) ready = undefined;
@@ -324,6 +338,7 @@ export default function (pi: ExtensionAPI) {
     showStatus(ctx);
   });
   pi.on("session_tree", async (_e, ctx) => {
+    requests.clear();
     clearIdle();
     cancelBackground();
     showStatus(ctx);
@@ -444,6 +459,7 @@ export default function (pi: ExtensionAPI) {
       if (d) {
         for (const s of d.segments) lines.push(`  segment ${s.id} #${s.from}–#${s.to}${s.merged ? " (merged)" : ""} ~${estimateTextTokens(s.text)} tokens`);
         lines.push(`  task card ~${estimateTextTokens(d.card)} tokens`);
+        if (d.notesPath) lines.push(`  last note call: ${notesLabel(d)}`);
       } else lines.push("  no notes from this extension yet");
       return ctx.ui.notify(lines.join("\n"), "info");
     },
