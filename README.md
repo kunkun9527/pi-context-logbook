@@ -68,8 +68,6 @@ All fields: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#configuration).
 
 Real-provider runs with Claude Haiku 5.5 are recorded in [docs/VERIFY.md](docs/VERIFY.md): after 6 compactions, questions about all 12 files were still answered correctly, and 6 compactions inside one run did not interrupt it. With the main model writing the notes (Pi 1.9.0), 4 of 5 compactions in one run reused the main request's cache, and questions about all 8 files were answered correctly.
 
-Not yet tested: segment merging, the overflow fallback, Sonnet, direct Anthropic access, and the cache share of note calls at the default 200K trigger.
-
 ## Compared with similar extensions
 
 Checked on 2026-12-10 against billion-context 0.1.219 and pi-blackhole 0.5.20, from their READMEs and published packages.
