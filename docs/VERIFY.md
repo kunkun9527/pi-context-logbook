@@ -103,3 +103,6 @@ Pi 1.9.0 (Pi-Bolt 1.4.1 build), Claude through the same local proxy. Summary mod
 - Single-round note calls read 33.3K–33.8K of about 64K input from cache (52%). The uncached part is about the size of the file the last step had just read (no request had sent it yet) plus the note instruction (about 3K).
 - The final table had the line, node, and code of all 8 files **correct**, although files 1–7 had been compacted away by then.
 - The proxy reports no cache writes (`cacheWrite` 0 throughout), so the cache-read share is computed over uncached input plus cache reads.
+- In the first compaction only the catch-up round reused the request: the first round could not locate Pi's opening system message in the replayed request and fell back to the transcript. Fixed in 0.2.1.
+
+**Rerun on 0.2.1** (same setup; the prompt now insists on one read per step, because Haiku otherwise sometimes read all 8 files at once): 3 runs, 6 compactions each, all on the reused request, including the first (60–61% read from cache; the others 52%). All 3 final tables were correct. In separate diagnostic runs with per-round logging, every catch-up round reused the request (about 60K read from cache each).

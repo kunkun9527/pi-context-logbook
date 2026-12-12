@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-12
+
+- Fix: the first compaction of a session now reuses the main request too. Pi's opening system message could not be located in the replayed request, so that compaction always fell back to the standalone transcript.
+
 ## [0.2.0] - 2026-12-12
 
 - Reuse the recent main request for same-model notes on compatible Pi versions; keep the standalone transcript as a fallback.

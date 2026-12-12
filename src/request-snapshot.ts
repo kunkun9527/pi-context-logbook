@@ -147,6 +147,9 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
     const message = entryMessage(e);
     // An explicitly out-of-context !! command is omitted by both paths.
     if (!message && e.type === "message" && e.message.role === "bashExecution" && e.message.excludeFromContext) continue;
+    // System entries (Pi's opening system message, tool changes) are not transcript
+    // material on either path and are not located among the positions above.
+    if (message?.role === "system") continue;
     const n = seq.get(e.id);
     const position = message ? positions.get(messageKey(message)) : undefined;
     if (n === undefined || position === undefined || position <= previous) return;

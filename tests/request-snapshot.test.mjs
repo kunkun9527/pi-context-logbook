@@ -67,3 +67,21 @@ test("replay maps branch numbers to the unchanged snapshot and Pi-converted appe
   branch[0].message.content[0].text = "rewritten despite same ID";
   assert.equal(prepare(), undefined);
 });
+
+test("replay skips Pi's system message entry at the start of a session", async () => {
+  const tracker = captureRequests();
+  const system = { type: "message", id: "0", timestamp: new Date(0).toISOString(), message: { role: "system", content: "", timestamp: 0 } };
+  const branch = [system, message(1, "user", "original user text"), message(2, "assistant", "answer")];
+  const runtime = { streamSimple(m, _c, o) { return { result: () => o.onPayload({}, m) }; } };
+  const ctx = { model, modelRegistry: { runtime, streamSimple: runtime.streamSimple }, sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
+  tracker.start(ctx);
+  tracker.mark(ctx);
+  await runtime.streamSimple(model, { messages: [{ role: "system", content: "system prompt" }, ...branch.slice(1).map(e => e.message)] },
+    { sessionId: "s", onPayload: p => p }).result();
+  const snapshot = tracker.latest();
+  branch.push(message(3, "user", "next"));
+  const seq = numberEntries(branch);
+  const replay = prepareReplay(snapshot, model, "s", branch, branch.slice(0, 3), branch.slice(3), seq, snapshot.time);
+  assert.ok(replay);
+  assert.match(replay.table, /^#2 @2 user .*\n#3 @3 assistant .*\n#4 @4 user /);
+});
