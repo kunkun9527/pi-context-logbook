@@ -93,7 +93,7 @@ export function replayCaller(ctx: ExtensionContext, model: Model<Api>, branch: S
       // Revalidate against the live branch as background work can be retried or
       // cancelled while this promise is waiting for a provider response.
       const live = prepareReplay(snapshot, model, session, current, plan.entries, plan.kept, plan.seq);
-      if (!live || live.table !== replay.table || !sameModel(ctx.model, snapshot.model) ||
+      if (!live || live.table !== replay.table || live.tailHash !== replay.tailHash || !sameModel(ctx.model, snapshot.model) ||
           ctx.sessionManager.getSessionId() !== session) throw new NotSent("stale");
       const instruction = `${system}
 

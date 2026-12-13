@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import { buildBaseOptions } from "@earendil-works/pi-ai/api/simple-options";
 import { captureRequests, prepareReplay, sameModel, sendOptions, fitsReplay } from "../src/request-snapshot.ts";
 import { estimateTextTokens } from "../src/history.ts";
 
@@ -101,5 +103,18 @@ test("fit and send share a physical cap, reserve thinking room and disable neste
     const effective = Math.min(model.maxTokens, options.maxTokens + options.thinkingBudgets.high);
     assert.ok(effective >= options.thinkingBudgets.high + 1024);
     assert.ok(effective + 1024 + estimateTextTokens(JSON.stringify(context)) + 1 <= contextWindow * 0.9);
+  }
+});
+
+test("clamp the SDK's resolved sampling tier and reject impossible Responses output floors", () => {
+  const provider = { ...model, api: "openai-responses", reasoning: true,
+    samplingParamsByThinkingLevel: { high: { max_output_tokens: 50_000 } } };
+  const transcript = normalizeContext(context);
+  const options = sendOptions(provider, context, { reasoning: "xhigh" }, "note", 22_000);
+  assert.equal(buildBaseOptions(provider, transcript, options).samplingParams.max_output_tokens, 4096);
+  assert.equal(provider.samplingParamsByThinkingLevel.high.max_output_tokens, 50_000);
+  for (const api of ["openai-responses", "azure-openai-responses", "openai-codex-responses"]) {
+    assert.equal(sendOptions({ ...model, api, maxTokens: 15 }, context, {}, "", 22_000), undefined);
+    assert.equal(sendOptions({ ...model, api, maxTokens: 16 }, context, {}, "", 22_000).maxTokens, 16);
   }
 });

@@ -12,7 +12,7 @@ const notes = "<segment>#2 new</segment><card>current</card>";
 async function compact({ drift, replay = true, merge = false, oversize = false } = {}) {
   const model = { api: "anthropic-messages", provider: "fake", id: "m", baseUrl: "https://old.invalid",
     contextWindow: 128_000, maxTokens: 4096 };
-  const branch = ["old", "new", "tail"].map((text, i) => ({
+  const branch = ["old", "new", "x".repeat(300)].map((text, i) => ({
     type: "message", id: String(i), timestamp: new Date(i).toISOString(),
     message: { role: "user", timestamp: i, content: [{ type: "text", text }] },
   }));
@@ -44,15 +44,17 @@ async function compact({ drift, replay = true, merge = false, oversize = false }
       return reply(merging ? "<segment>#1–#2 combined</segment>" : notes);
     },
   };
-  const ctx = { model, modelRegistry: registry, sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
+  let live = branch.slice(0, 2);
+  const ctx = { model, modelRegistry: registry, sessionManager: { getSessionId: () => "s", getBranch: () => live } };
   const tracker = captureRequests();
   tracker.start(ctx);
   try {
     tracker.mark(ctx);
-    const input = { systemPrompt: oversize ? "y".repeat(600_000) : "prompt", messages: branch.map(e => e.message) };
+    const input = { systemPrompt: oversize ? "y".repeat(600_000) : "prompt", messages: live.map(e => e.message) };
     const main = { sessionId: "s", onPayload: p => p, maxTokens: 9000, maxRetries: 7, reasoning: "high",
       thinkingBudgets: { high: 8192 }, cacheRetention: "short" };
     await runtime.streamSimple(model, input, main).result();
+    live = branch; // An answer arrived after the captured main request.
     const reuse = replay ? replayCaller(ctx, model, branch, tracker.latest(), false)(plan) : undefined;
     const cfg = { ...DEFAULT_CONFIG, segmentTokens: 4000, mergeAtTokens: merge ? 2000 : 15_000, mergeTargetTokens: 1000 };
     const out = await runCompaction(plan, cfg, registryCaller(ctx, model), 60_000, undefined, reuse);
@@ -87,4 +89,11 @@ test("live route change cancels stale replay retry, and oversized prefixes never
   const large = await compact({ oversize: true });
   assert.deepEqual(large.sends.map(s => s.path), ["segment"]);
   assert.equal(large.sends[0].options.maxTokens, 4096);
+});
+
+test("a same-ID tail rewrite outside the map preview cannot reuse the stale receipt", async () => {
+  const moved = await compact({ drift: ctx => {
+    ctx.sessionManager.getBranch()[2].message.content[0].text = "x".repeat(150) + "y" + "x".repeat(149);
+  } });
+  assert.deepEqual(moved.sends.map(s => s.path), ["replay", "segment"]);
 });

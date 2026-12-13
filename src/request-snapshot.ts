@@ -3,7 +3,7 @@
 // that tuple to the same ModelRuntime used by the registry and CacheWarmer.
 import { createHash } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { Api, Context, Message, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Api, type Context, type Message, type Model, type ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { convertToLlm, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { estimateTextTokens, isNumbered, renderEntry } from "./history.ts";
 
@@ -192,7 +192,10 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
     const role = header?.match(/^\[#\d+ ([^\]]+)\]/)?.[1] ?? message!.role;
     rows.push(`#${n} @${position} ${role} ${JSON.stringify(Array.from(body.join(" ").replace(/\s+/g, " ")).slice(0, 36).join(""))}`);
   }
-  return { context: { ...context, messages }, table: rows.join("\n") };
+  // The source map contains previews only. Bind appended entries too, so a
+  // same-id edit outside the preview cannot slip through on a format retry.
+  const tailHash = appended.length ? createHash("sha256").update(JSON.stringify(appended)).digest("hex") : "";
+  return { context: { ...context, messages }, table: rows.join("\n"), tailHash };
 }
 
 /** Single fit and send decision for replay (extra instruction), transcript and merge.
@@ -202,7 +205,9 @@ export function sendOptions(model: Model<Api>, context: Context, options: Models
   const room = Math.floor(model.contextWindow * 0.9) - 1024 -
     estimateTextTokens(JSON.stringify(context)) - estimateTextTokens(instruction);
   const limit = Math.floor(Math.min(room, defaultOutput, options.maxTokens ?? Infinity, model.maxTokens ?? Infinity));
-  if (!Number.isSafeInteger(limit) || limit <= 0 || (instruction && limit < Math.min(defaultOutput, 1024))) return;
+  // Responses adapters round max_output_tokens up to 16 even when the room is smaller.
+  const minimum = ["openai-responses", "azure-openai-responses", "openai-codex-responses"].includes(model.api) ? 16 : 1;
+  if (!Number.isSafeInteger(limit) || limit < minimum || (instruction && limit < Math.min(defaultOutput, 1024))) return;
 
   const result = { ...options };
   let maxTokens = limit;
@@ -222,12 +227,13 @@ export function sendOptions(model: Model<Api>, context: Context, options: Models
     }
   }
   // OpenAI-compatible adapters merge sampling fields *after* named options.
-  const sampling = { ...model.samplingParams, ...model.samplingParamsByThinkingLevel?.[options.reasoning ?? "off"],
-    ...options.samplingParams };
+  // Match the SDK's actual tier, e.g. an unsupported xhigh may resolve to high.
+  const tier = clampThinkingLevel(model, options.reasoning ?? "off");
+  const sampling = { ...model.samplingParams, ...model.samplingParamsByThinkingLevel?.[tier], ...options.samplingParams };
   for (const key of ["max_tokens", "max_completion_tokens", "max_output_tokens"]) {
     if (!(key in sampling)) continue;
     const n = sampling[key];
-    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) return;
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < minimum) return;
     if (n > maxTokens) result.samplingParams = { ...result.samplingParams, [key]: maxTokens };
   }
   // Preserve Anthropic replay's exact options when Pi 1.7 defaults already
