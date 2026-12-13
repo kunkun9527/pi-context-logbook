@@ -40,7 +40,7 @@ export default function (pi: ExtensionAPI) {
   const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
   const resetLoopGuard = registerLoopGuard(pi, () => loopGuardOn(cfg));
   let compacting = false;
-  const requests = captureRequests();
+  const requests = captureRequests(() => [pi.getThinkingLevel?.(), pi.getActiveTools?.()]);
 
   const details = (ctx: ExtensionContext): BudgetDetails | undefined => latestState(ctx.sessionManager.getBranch())?.details;
 

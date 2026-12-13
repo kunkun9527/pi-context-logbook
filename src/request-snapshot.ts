@@ -18,15 +18,32 @@ export interface RequestSnapshot {
   session: string;
   prefix: string[];
   anchor?: number;
+  /** Invalidated by a new request, changed settings or session teardown. */
+  isCurrent?: () => boolean;
 }
 
 function entryHash(entry: SessionEntry): string {
   return createHash("sha256").update(JSON.stringify(entry)).digest("base64");
 }
 
-export const sameModel = (a: Model<Api> | undefined, b: Model<Api>) => a?.provider === b.provider && a.id === b.id;
+export function sameModel(a: Model<Api> | undefined, b: Model<Api>): boolean {
+  return !!a && a.provider === b.provider && a.id === b.id && a.api === b.api && a.baseUrl === b.baseUrl &&
+    a.contextWindow === b.contextWindow && a.maxTokens === b.maxTokens && a.reasoning === b.reasoning;
+}
 
-export function captureRequests() {
+// Preserve order: Pi can encode tool declarations in *any* system message.
+// The message bodies are already covered by the branch receipt below; do not
+// re-serialize the entire conversation for this structural check.
+function shape(model: Model<Api>, context: Context, o: ModelsSimpleStreamOptions, host: unknown): string {
+  const system: unknown[] = [];
+  context.messages.forEach((m, i) => { if (m.role === "system") system.push([i, m]); });
+  return createHash("sha256").update(JSON.stringify([host, context.systemPrompt, context.tools, system,
+    model.compat, model.thinkingLevelMap, model.promptCache, model.samplingParams, model.samplingParamsByThinkingLevel,
+    o.sessionId, o.cacheRetention, o.reasoning, o.thinkingBudgets, o.toolChoice, o.samplingParams, o.temperature,
+    o.transport, o.maxTokens])).digest("base64");
+}
+
+export function captureRequests(live?: () => unknown) {
   let pending: { ctx: ExtensionContext; session: string; anchor?: number } | undefined;
   let latest: RequestSnapshot | undefined;
   let generation = 0;
@@ -45,13 +62,16 @@ export function captureRequests() {
       const own = Object.getOwnPropertyDescriptor(runtime, "streamSimple");
       const wrapped: Stream = function (this: Runtime, model, context, options) {
         const candidate = pending;
-        if (!candidate || options?.sessionId !== candidate.session || !options.onPayload ||
-            options.disableContinuation || !sameModel(candidate.ctx.model, model)) {
+        if (!candidate || options?.sessionId !== candidate.session || !options.onPayload || options.disableContinuation) {
           return stream.call(this, model, context, options);
         }
         pending = undefined;
         latest = undefined;
         const id = ++generation;
+        // Consume the mark but skip even the branch read and structuredClone.
+        if (options.cacheRetention === "none" || model.api === "mistral-conversations" || !sameModel(candidate.ctx.model, model)) {
+          return stream.call(this, model, context, options);
+        }
         const onPayload = options.onPayload;
         let snapshot: Omit<RequestSnapshot, "time"> | undefined;
         try {
@@ -60,7 +80,19 @@ export function captureRequests() {
           // currently known reasoning/cache fields).
           const copied = Object.fromEntries(Object.entries(rest).map(([k, v]) =>
             [k, typeof v === "function" ? v : structuredClone(v)])) as ModelsSimpleStreamOptions;
+          const host = () => [candidate.ctx.getSystemPrompt?.(), candidate.ctx.thinkingLevel, live?.()];
+          const signature = shape(model, context, options, host());
           snapshot = {
+            isCurrent: () => {
+              try {
+                const active = candidate.ctx.model;
+                if (id !== generation || !latest || !active || !sameModel(active, latest.model) ||
+                    !sameModel(model, latest.model) || candidate.ctx.sessionManager.getSessionId() !== candidate.session) return false;
+                const current = host();
+                return signature === shape(active, context, options, current) &&
+                  signature === shape(latest.model, latest.context, latest.options, current);
+              } catch { return false; } // A disposed host must not break transcript fallback.
+            },
             model: structuredClone(model),
             context: structuredClone(context),
             options: copied,
@@ -73,7 +105,7 @@ export function captureRequests() {
           ...options,
           onPayload: async (payload, resolved) => {
             const result = await onPayload(payload, resolved);
-            if (snapshot && generation === id && sameModel(resolved, model)) {
+            if (snapshot && generation === id && sameModel(resolved, snapshot.model)) {
               latest = { ...snapshot, time: Date.now() };
               snapshot = undefined;
             }
@@ -123,12 +155,14 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
   entries: SessionEntry[], kept: SessionEntry[], seq: Map<string, number>, now = Date.now()) {
   const { options, context, prefix } = snapshot;
   const age = now - snapshot.time;
-  if (!sameModel(snapshot.model, model) || snapshot.session !== session || age < 0 ||
+  if ((snapshot.isCurrent && !snapshot.isCurrent()) || !sameModel(snapshot.model, model) || snapshot.session !== session || age < 0 ||
       age > (options.cacheRetention === "long" ? 55 : 4) * 60_000 ||
       options.cacheRetention === "none" || snapshot.model.api === "mistral-conversations" ||
       prefix.length > branch.length || !prefix.every((hash, i) => hash === entryHash(branch[i]!))) return;
   const appended = branch.slice(prefix.length);
-  if (appended.some((e) => e.type === "compaction" || e.type === "branch_summary")) return;
+  if (appended.some((e) => e.type === "compaction" || e.type === "branch_summary" ||
+      e.type === "model_change" || e.type === "thinking_level_change" ||
+      (e.type === "message" && e.message.role === "system"))) return;
   const suffix = appended.flatMap((e) => entryMessage(e) ?? []);
   // The SDK applies the user's blockImages policy after convertToLlm. Do not
   // guess that policy or let appended raw images bypass it.
@@ -161,10 +195,49 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
   return { context: { ...context, messages }, table: rows.join("\n") };
 }
 
+/** Single fit and send decision for replay (extra instruction), transcript and merge.
+ *  Pi's tokenizer is provider-specific; keep a packing margin on the serialized request. */
+export function sendOptions(model: Model<Api>, context: Context, options: ModelsSimpleStreamOptions,
+  instruction: string, defaultOutput: number): ModelsSimpleStreamOptions | undefined {
+  const room = Math.floor(model.contextWindow * 0.9) - 1024 -
+    estimateTextTokens(JSON.stringify(context)) - estimateTextTokens(instruction);
+  const limit = Math.floor(Math.min(room, defaultOutput, options.maxTokens ?? Infinity, model.maxTokens ?? Infinity));
+  if (!Number.isSafeInteger(limit) || limit <= 0 || (instruction && limit < Math.min(defaultOutput, 1024))) return;
+
+  const result = { ...options };
+  let maxTokens = limit;
+  if (options.reasoning) {
+    const level = options.reasoning === "max" || options.reasoning === "xhigh" ? "high" : options.reasoning;
+    const budget = options.thinkingBudgets?.[level];
+    // Pi 1.7 streamSimple adds this budget to maxTokens for budget-based
+    // Claude models, capping the sum at the physical (not our local) limit.
+    const adaptive = model.compat && "forceAdaptiveThinking" in model.compat && model.compat.forceAdaptiveThinking;
+    const adds = (model.api === "anthropic-messages" && !adaptive) || model.api === "bedrock-converse-stream";
+    const requested = budget ?? (adds ? { minimal: 1024, low: 2048, medium: 8192, high: 16384 }[level] : undefined);
+    if (requested !== undefined) {
+      const thinking = Math.min(requested, limit - 1024);
+      if (!Number.isSafeInteger(thinking) || thinking < (adds ? 1024 : 0)) return;
+      if (thinking !== requested) result.thinkingBudgets = { ...options.thinkingBudgets, [level]: thinking };
+      if (adds && limit !== model.maxTokens) maxTokens -= thinking;
+    }
+  }
+  // OpenAI-compatible adapters merge sampling fields *after* named options.
+  const sampling = { ...model.samplingParams, ...model.samplingParamsByThinkingLevel?.[options.reasoning ?? "off"],
+    ...options.samplingParams };
+  for (const key of ["max_tokens", "max_completion_tokens", "max_output_tokens"]) {
+    if (!(key in sampling)) continue;
+    const n = sampling[key];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) return;
+    if (n > maxTokens) result.samplingParams = { ...result.samplingParams, [key]: maxTokens };
+  }
+  // Preserve Anthropic replay's exact options when Pi 1.7 defaults already
+  // mean the same thing (buildBaseOptions + retryProviderRequest).
+  const unchanged = instruction && model.api === "anthropic-messages" && maxTokens === model.maxTokens;
+  if (!unchanged || options.maxTokens !== undefined) result.maxTokens = maxTokens;
+  if (!unchanged || options.maxRetries !== undefined) result.maxRetries = 0;
+  return result;
+}
+
 export function fitsReplay(model: Model<Api>, context: Context, options: ModelsSimpleStreamOptions, instruction: string, defaultOutput: number): boolean {
-  // Model-specific tokenization lives at the provider. Count serialized tools
-  // and messages with Pi-logbook's CJK-aware estimate and leave packing margin.
-  const output = Math.min(options.maxTokens ?? model.maxTokens ?? defaultOutput, model.maxTokens || Infinity);
-  return model.contextWindow > 0 && output > 0 &&
-    estimateTextTokens(JSON.stringify(context)) + estimateTextTokens(instruction) + output + 1024 <= model.contextWindow * 0.9;
+  return sendOptions(model, context, options, instruction, defaultOutput) !== undefined;
 }
