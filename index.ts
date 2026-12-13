@@ -1,5 +1,6 @@
 // pi-context-logbook: budgeted compaction written in the background,
 // with recall of the original messages. See README.md.
+import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { applyAnchor } from "./src/anchor.ts";
@@ -18,8 +19,7 @@ const STATUS_KEY = "context-logbook";
 
 /** A computed compaction, not yet written to the session. */
 interface Ready {
-  /** Latest compaction entry when it was planned; another compaction since makes it stale. */
-  baseId?: string;
+  source: Source;
   plan: CompactPlan;
   out: CompactOutcome;
   /** First #n covered (a catch-up round's plan starts later). */
@@ -29,17 +29,46 @@ interface Ready {
   background: boolean;
 }
 
-const latestId = (branch: SessionEntry[]) => latestState(branch)?.entry.id;
+// A job sees the whole original prefix, including the tail used to write its
+// task card. Entry IDs alone cannot detect an edit in place or across forks.
+interface Source {
+  session: string;
+  generation: number;
+  length: number;
+  digest: string;
+}
 
-/** Still applicable: no other compaction since, and its cut is on this branch. */
-const isValid = (r: Ready, branch: SessionEntry[]) => latestId(branch) === r.baseId && branch.some((e) => e.id === r.plan.firstKeptEntryId);
+const digest = (branch: SessionEntry[]) => createHash("sha256").update(JSON.stringify(branch)).digest("hex");
+
+function status(ctx: ExtensionContext, phase: "background" | "foreground" | "handoff",
+  reason: "done" | "failed" | "cancelled" | "stale", ms: number, rounds = 0) {
+  if (!ctx.hasUI && process.env.PI_CONTEXT_LOGBOOK_STATUS === "1") {
+    console.error(TAG, JSON.stringify({ phase, reason, ms, rounds }));
+  }
+}
 
 export default function (pi: ExtensionAPI) {
   let cfg: BudgetConfig = loadConfig().config;
   // The loop guard is part of this extension: it runs only while compaction is on.
   const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
   const resetLoopGuard = registerLoopGuard(pi, () => loopGuardOn(cfg));
-  let compacting = false;
+  let generation = 0;
+  let foreground: AbortController | undefined;
+  let compacting: symbol | undefined;
+  // Retain only one opaque key, not a branch or the model response. An
+  // explicit new /compact instruction supersedes an automatic request.
+  let lastAttempt: string | undefined;
+  const sourceOf = (ctx: ExtensionContext, branch: SessionEntry[]): Source => ({
+    session: ctx.sessionManager.getSessionId(), generation, length: branch.length, digest: digest(branch),
+  });
+  const valid = (ctx: ExtensionContext, source: Source, exact = false) => {
+    if (generation !== source.generation || ctx.sessionManager.getSessionId() !== source.session) return false;
+    const live = ctx.sessionManager.getBranch();
+    if (exact && live.length !== source.length) return false;
+    if (live.slice(source.length).some(e => e.type === "compaction" || e.type === "branch_summary")) return false;
+    return live.length >= source.length && digest(live.slice(0, source.length)) === source.digest;
+  };
+  const keyOf = (source: Source, plan: CompactPlan) => JSON.stringify([source.session, source.generation, source.digest, plan.firstKeptEntryId]);
   const requests = captureRequests(() => [pi.getThinkingLevel?.(), pi.getActiveTools?.()]);
 
   const details = (ctx: ExtensionContext): BudgetDetails | undefined => latestState(ctx.sessionManager.getBranch())?.details;
@@ -72,8 +101,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (_e, ctx) => {
-    clearIdle();
-    cancelBackground();
+    invalidate();
     preparing = false;
     reload(ctx);
     showStatus(ctx);
@@ -84,8 +112,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     clearRecall();
     requests.close();
-    clearIdle();
-    cancelBackground();
+    invalidate();
   });
   pi.on("agent_start", async () => {
     clearIdle();
@@ -141,6 +168,10 @@ export default function (pi: ExtensionAPI) {
   const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string, overflow = false): Promise<Ready> => {
     const plan = planCompaction(branch, cfg.keepRecentTokens) ?? (urgent ? planCompaction(branch, 2_000) : undefined);
     if (!plan) throw new Error("nothing to compact (recent history is within the keep-recent size)");
+    const source = sourceOf(ctx, branch);
+    const key = keyOf(source, plan);
+    if (!customInstructions && key === lastAttempt) throw new Error("already attempted this cut");
+    lastAttempt = key;
     const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, overflow, customInstructions);
     const started = Date.now();
     let out: CompactOutcome;
@@ -150,7 +181,7 @@ export default function (pi: ExtensionAPI) {
       if (!urgent || signal?.aborted) throw e;
       out = await runCompaction(plan, cfg, call, inputBudget, signal);
     }
-    return { baseId: latestId(branch), plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: false };
+    return { source, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: false };
   };
 
   /** One more round over the messages added after `r`'s cut while it was computed,
@@ -159,6 +190,8 @@ export default function (pi: ExtensionAPI) {
     if (r.rounds > 1 || tokensFrom(branch, r.plan.firstKeptEntryId) <= cfg.keepRecentTokens + cfg.carryTokens) return r;
     const plan = planCompaction(branch, cfg.keepRecentTokens, { firstKeptEntryId: r.plan.firstKeptEntryId, details: r.out.details });
     if (!plan) return r;
+    const source = sourceOf(ctx, branch);
+    lastAttempt = keyOf(source, plan);
     const started = Date.now();
     const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
     const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse);
@@ -167,6 +200,7 @@ export default function (pi: ExtensionAPI) {
     if (r.out.details.notesPath !== out.details.notesPath) out.details.notesPath = "mixed";
     return {
       ...r,
+      source,
       plan,
       out: { ...out, merged: r.out.merged || out.merged, usage: addUsage(r.out.usage, out.usage), noteUsage },
       ms: r.ms + Date.now() - started,
@@ -177,7 +211,7 @@ export default function (pi: ExtensionAPI) {
   const notesLabel = (d: BudgetDetails) => `${d.notesPath ?? "unknown path"} · cache read ${d.notesCacheRead === undefined ? "unknown" : `${d.notesCacheRead}%`}`;
 
   const notifyDone = (ctx: ExtensionContext, r: Ready) => {
-    if (!ctx.hasUI) return;
+    if (!ctx.hasUI) return status(ctx, r.background ? "background" : "foreground", "done", r.ms, r.rounds);
     const d = r.out.details;
     const segTokens = d.segments.reduce((n, s) => n + estimateTextTokens(s.text), 0);
     const how = r.background ? ` in the background${r.rounds > 1 ? ` (+${r.rounds - 1} catch-up round)` : ""}` : "";
@@ -187,7 +221,7 @@ export default function (pi: ExtensionAPI) {
   // Background compaction: started once usage reaches the trigger, never blocks;
   // its result is switched in at the next safe point (turn_end during a run, or
   // ctx.compact() while idle, which session_before_compact answers at once).
-  let job: { baseId?: string; ctrl: AbortController; promise: Promise<void> } | undefined;
+  let job: { ctrl: AbortController; promise: Promise<void> } | undefined;
   let ready: Ready | undefined;
   let retryAfter = 0;
   // A submitted prompt is in Pi's preflight (input hooks, auth) until agent_start;
@@ -195,16 +229,28 @@ export default function (pi: ExtensionAPI) {
   let preparing = false;
 
   const cancelBackground = () => {
-    job?.ctrl.abort();
+    const old = job;
     job = undefined;
     ready = undefined;
+    old?.ctrl.abort();
   };
 
-  /** The ready result if it still fits this branch (consumed either way). */
-  const takeReady = (branch: SessionEntry[]): Ready | undefined => {
+  const invalidate = () => {
+    generation++;
+    clearIdle();
+    retryAfter = 0;
+    lastAttempt = undefined;
+    const old = foreground;
+    foreground = undefined;
+    compacting = undefined;
+    cancelBackground();
+    old?.abort();
+  };
+
+  const takeReady = (ctx: ExtensionContext): Ready | undefined => {
     const r = ready;
     ready = undefined;
-    return r && isValid(r, branch) ? r : undefined;
+    return r && valid(ctx, r.source) ? r : undefined;
   };
 
   /** Wait for a running background job; resolves early if `signal` aborts. */
@@ -213,44 +259,55 @@ export default function (pi: ExtensionAPI) {
     if (!running) return;
     await new Promise<void>((resolve) => {
       if (signal?.aborted) return resolve();
-      signal?.addEventListener("abort", () => resolve(), { once: true });
-      void running.then(resolve);
+      const done = () => {
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      signal?.addEventListener("abort", done, { once: true });
+      void running.then(done, done);
     });
   };
 
   const startBackground = (ctx: ExtensionContext, why: string) => {
-    if (job || ready || Date.now() < retryAfter) return;
+    if (foreground || job || ready || Date.now() < retryAfter) return;
     const branch = ctx.sessionManager.getBranch();
     const plan = planCompaction(branch, cfg.keepRecentTokens);
     if (!plan) return;
+    const source = sourceOf(ctx, branch);
+    const key = keyOf(source, plan);
+    if (lastAttempt === key) return;
     const ctrl = new AbortController();
-    const baseId = latestId(branch);
     const started = Date.now();
-    const self = { baseId, ctrl, promise: Promise.resolve() };
-    self.promise = (async () => {
+    // Publish the token *and* its promise before even synchronous model lookup.
+    const self = { ctrl, promise: Promise.resolve() };
+    job = self;
+    self.promise = Promise.resolve().then(async () => {
       try {
+        if (ctrl.signal.aborted || !valid(ctx, source)) return;
         const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
+        lastAttempt = key;
         const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal, reuse);
         if (ctrl.signal.aborted) return;
-        let r: Ready = { baseId, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: true };
+        let r: Ready = { source, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: true };
+        if (!valid(ctx, source)) return;
         const now = ctx.sessionManager.getBranch();
-        if (!isValid(r, now)) return;
         r = await catchUp(ctx, now, r, ctrl.signal);
-        if (ctrl.signal.aborted || !isValid(r, ctx.sessionManager.getBranch())) return;
+        if (ctrl.signal.aborted || !valid(ctx, r.source)) return;
         ready = r;
-      } catch (e) {
-        if (ctrl.signal.aborted) return;
+      } catch {
+        if (ctrl.signal.aborted || !valid(ctx, source)) return;
         retryAfter = Date.now() + 60_000;
-        if (ctx.hasUI) ctx.ui.notify(`${TAG} background compaction failed: ${(e as Error).message}; retrying in a minute at the earliest`, "warning");
+        status(ctx, "background", "failed", Date.now() - started);
+        if (ctx.hasUI) ctx.ui.notify(`${TAG} background compaction failed; automatic retry on new material in a minute at the earliest`, "warning");
       } finally {
-        if (job === self) job = undefined;
+        if (job === self) {
+          job = undefined;
+          showStatus(ctx);
+        }
       }
-      if (ctrl.signal.aborted) return;
-      showStatus(ctx);
       // Idle now: switch it in. Never call ctx.compact() during a run: it aborts the run.
-      if (ready && !compacting && !preparing && ctx.isIdle()) void startCompaction(ctx, "background result ready");
-    })();
-    job = self;
+      if (ready && !foreground && !compacting && !preparing && ctx.isIdle()) void startCompaction(ctx, "background result ready");
+    });
     if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting in the background (${why})…`);
   };
 
@@ -264,32 +321,44 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_before_compact", async (event, ctx) => {
     if (!cfg.compaction) return;
+    if (foreground || event.signal?.aborted) return { cancel: true };
     const overflow = event.reason === "overflow";
     const custom = event.customInstructions?.trim();
+    const source = sourceOf(ctx, event.branchEntries);
+    const ctrl = new AbortController();
+    foreground = ctrl;
+    const signal = event.signal ? AbortSignal.any([ctrl.signal, event.signal]) : ctrl.signal;
+    const started = Date.now();
+    const stale = () => signal.aborted || !valid(ctx, source, true);
     try {
+      if (stale()) return { cancel: true };
       let r: Ready | undefined;
-      // A background result fits only a normal compaction: overflow needs the smallest
-      // tail now, and /compact instructions were not seen when it was written.
-      if (!overflow && !custom) {
-        await waitJob(event.signal);
-        if (event.signal?.aborted) {
-          cancelBackground(); // cancelled by the user: do not switch it in later
+      if (!custom) {
+        if (job) await waitJob(signal);
+        if (stale()) {
+          if (foreground === ctrl) cancelBackground();
           return { cancel: true };
         }
-        r = takeReady(event.branchEntries);
-        if (r) r = await catchUp(ctx, event.branchEntries, r, event.signal);
+        r = takeReady(ctx);
+        if (r) r = await catchUp(ctx, event.branchEntries, r, signal);
       }
       if (!r) {
         cancelBackground();
-        r = await compactNow(ctx, event.branchEntries, overflow, event.signal, custom, overflow);
+        r = await compactNow(ctx, event.branchEntries, overflow, signal, custom, overflow);
       }
+      if (stale()) return { cancel: true };
       notifyDone(ctx, r);
       const { type: _type, ...compaction } = compactionEntry(r);
+      if (stale()) return { cancel: true };
       return { compaction: { ...compaction, tokensBefore: event.preparation.tokensBefore } };
-    } catch (e) {
-      // Overflow: falling back to Pi's own compaction (main model) beats a stuck turn.
-      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed: ${(e as Error).message}${overflow ? "; falling back to Pi's default compaction by the main model this time" : ""}`, "error");
+    } catch {
+      if (stale()) return { cancel: true };
+      // Only a live overflow may fall back to Pi's own compaction.
+      status(ctx, "foreground", "failed", Date.now() - started);
+      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed${overflow ? "; falling back to Pi's default compaction by the main model this time" : ""}`, "error");
       return overflow ? undefined : { cancel: true };
+    } finally {
+      if (foreground === ctrl) foreground = undefined;
     }
   });
 
@@ -298,33 +367,48 @@ export default function (pi: ExtensionAPI) {
   // (≤ 75% of the main window) wait for it or compact now as a backstop.
   // A compaction entry from a turn_end boundary is applied without aborting the run.
   pi.on("turn_end", async (event, ctx) => {
-    if (!cfg.compaction || compacting || event.outcome !== "completed") return;
+    if (!cfg.compaction || compacting || foreground || ctx.signal?.aborted || event.outcome !== "completed") return;
     const tokens = ctx.getContextUsage()?.tokens;
     const window = ctx.model?.contextWindow ?? 0;
     const hard = Math.min(cfg.hardTokens, window > 0 ? Math.floor(window * 0.75) : Infinity);
-    let r = takeReady(ctx.sessionManager.getBranch());
+    let r = takeReady(ctx);
     if (!r && tokens != null && tokens >= hard) {
-      compacting = true;
+      const ctrl = new AbortController();
+      foreground = ctrl;
+      const signal = ctx.signal ? AbortSignal.any([ctrl.signal, ctx.signal]) : ctrl.signal;
+      const started = Date.now();
       try {
         if (job) {
           if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `waiting for background compaction (${k(tokens)} ≥ ${k(hard)})…`);
-          await waitJob(ctx.signal);
-          r = takeReady(ctx.sessionManager.getBranch());
+          await waitJob(signal);
+          if (signal.aborted) {
+            if (foreground === ctrl) cancelBackground();
+            return;
+          }
+          r = takeReady(ctx);
         }
-        if (!r && !ctx.signal?.aborted) {
+        if (!r) {
           if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (mid-run ${k(tokens)} ≥ ${k(hard)})…`);
-          r = await compactNow(ctx, ctx.sessionManager.getBranch(), true, ctx.signal);
+          r = await compactNow(ctx, ctx.sessionManager.getBranch(), true, signal);
         }
-      } catch (e) {
-        if (ctx.hasUI) ctx.ui.notify(`${TAG} mid-run compaction failed: ${(e as Error).message}; the run continues`, "warning");
+        if (signal.aborted || !valid(ctx, r.source)) return;
+      } catch {
+        if (!signal.aborted) {
+          status(ctx, "foreground", "failed", Date.now() - started);
+          if (ctx.hasUI) ctx.ui.notify(`${TAG} mid-run compaction failed; the run continues`, "warning");
+        }
+        return; // Do not immediately run a second budget at triggerTokens.
       } finally {
-        compacting = false;
-        showStatus(ctx);
+        if (foreground === ctrl) {
+          foreground = undefined;
+          showStatus(ctx);
+        }
       }
     }
     if (r) {
       notifyDone(ctx, r);
       showStatus(ctx, r.out.details); // the entry is not on the branch yet, and no session_compact follows
+      if (ctx.signal?.aborted || !valid(ctx, r.source)) return;
       return { entries: [...event.entries, compactionEntry(r)] };
     }
     if (tokens != null && tokens >= cfg.triggerTokens) startBackground(ctx, `mid-run ${k(tokens)} ≥ ${k(cfg.triggerTokens)}`);
@@ -334,46 +418,42 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_compact", async (_e, ctx) => {
     clearRecall();
     requests.clear();
-    clearIdle();
-    const branch = ctx.sessionManager.getBranch();
-    if (ready && !isValid(ready, branch)) ready = undefined;
-    if (job && job.baseId !== latestId(branch)) {
-      job.ctrl.abort();
-      job = undefined;
-    }
+    invalidate();
     showStatus(ctx);
   });
   pi.on("session_tree", async (_e, ctx) => {
     clearRecall();
     requests.clear();
-    clearIdle();
-    cancelBackground();
+    invalidate();
     showStatus(ctx);
   });
 
   /** Compact via Pi (manual-style). Resolves when done or failed. */
   const startCompaction = (ctx: ExtensionContext, why: string, customInstructions?: string): Promise<void> => new Promise((resolve) => {
-    if (compacting) return resolve();
-    compacting = true;
-    if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (${why})…`);
-    ctx.compact({
-      ...(customInstructions ? { customInstructions } : {}),
-      onComplete: () => {
-        compacting = false;
-        showStatus(ctx);
-        resolve();
-      },
-      onError: (err) => {
-        compacting = false;
-        showStatus(ctx);
-        resolve();
-        if (!ctx.hasUI || /cancelled|Already compacted/.test(err.message)) return;
-        // Pi checks its own compaction.keepRecentTokens (default 20K) before calling
-        // session_before_compact: history newer than that alone is never handed over.
-        const hint = /Nothing to compact/.test(err.message) ? "; the history since the last compaction is within Pi's own compaction.keepRecentTokens" : "";
-        ctx.ui.notify(`${TAG} ${err.message}${hint}`, "error");
-      },
-    });
+    if (compacting || foreground) return resolve();
+    const token = Symbol();
+    compacting = token;
+    const started = Date.now();
+    const finish = (err?: Error) => {
+      resolve();
+      if (compacting !== token) return;
+      compacting = undefined;
+      showStatus(ctx);
+      if (!err || /cancelled|Already compacted/.test(err.message)) return;
+      status(ctx, "handoff", "failed", Date.now() - started);
+      const hint = /Nothing to compact/.test(err.message) ? "; the history since the last compaction is within Pi's own compaction.keepRecentTokens" : "";
+      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed${hint}`, "error");
+    };
+    try {
+      if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (${why})…`);
+      ctx.compact({
+        ...(customInstructions ? { customInstructions } : {}),
+        onComplete: () => finish(),
+        onError: finish,
+      });
+    } catch {
+      finish(new Error("compaction failed"));
+    }
   });
 
   const k = (n: number) => `${Math.round(n / 1000)}K`;
@@ -382,10 +462,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event, ctx) => {
     clearIdle();
     preparing = false;
-    if (!cfg.compaction || event.aborted || compacting) return;
+    if (!cfg.compaction || event.aborted || compacting || foreground) return;
     // A background result that finished during the run: switch it in now (instant).
     if (ready) {
-      if (isValid(ready, ctx.sessionManager.getBranch())) return void startCompaction(ctx, "background result ready");
+      if (valid(ctx, ready.source)) return void startCompaction(ctx, "background result ready");
       ready = undefined;
     }
     if (job) return;
@@ -416,7 +496,7 @@ export default function (pi: ExtensionAPI) {
     preparing = true;
     if (!checkOnFirstInput) return;
     checkOnFirstInput = false;
-    if (!cfg.compaction || compacting || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
+    if (!cfg.compaction || compacting || foreground || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
     const tokens = estimateBranchTokens(ctx.sessionManager.getBranch());
     if (tokens < cfg.triggerTokens) return;
     const content = event.images?.length ? [{ type: "text" as const, text: event.text }, ...event.images] : event.text;
@@ -424,7 +504,7 @@ export default function (pi: ExtensionAPI) {
       try {
         pi.sendUserMessage(content);
       } catch (e) {
-        if (ctx.hasUI) ctx.ui.notify(`${TAG} failed to resend your message: ${(e as Error).message}; please send it again`, "error");
+        if (ctx.hasUI) ctx.ui.notify(`${TAG} failed to resend your message; please send it again`, "error");
       }
     });
     return { action: "handled" as const };
@@ -478,6 +558,8 @@ export default function (pi: ExtensionAPI) {
       if (!ctx.hasUI) return;
       await openPanel(ctx, (next) => {
         if (loopGuardOn(next) !== loopGuardOn(cfg)) resetLoopGuard();
+        invalidate();
+        requests.clear();
         cfg = next;
         showStatus(ctx);
       });
