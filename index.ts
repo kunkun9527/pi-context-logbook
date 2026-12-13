@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { applyAnchor } from "./src/anchor.ts";
-import { NoteJob, type LogbookHooks } from "./src/job.ts";
+import { NoteJob, NotSent, type LogbookHooks } from "./src/job.ts";
 export type { Attempt } from "./src/attempts.ts";
 export type { LogbookHooks } from "./src/job.ts";
 import { estimateBranchTokens, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
@@ -149,14 +149,16 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
   });
 
   /** Summary-model caller (with optional /compact instructions) and the transcript budget. */
-  const summaryCaller = (ctx: ExtensionContext, branch: SessionEntry[], plan: CompactPlan, overflow = false, customInstructions?: string) => {
+  const summaryCaller = (ctx: ExtensionContext, branch: SessionEntry[], plan: CompactPlan, source: Source, overflow = false, customInstructions?: string) => {
     const model = summaryModel(ctx, cfg.model);
     if (!model) throw new Error(cfg.model === "main" ? "no usable main model yet (none selected, or a virtual one that has not answered); pick a summary model in /ctx-settings" : `summary model not found: ${cfg.model}`);
     const withInstructions = (base: CallModel): CallModel => {
-      if (!customInstructions?.trim()) return base;
-      const send: CallModel = (system, user, max, sig) => base(system,
-        `${user}\n\n## Additional user instructions for this compaction\nFollow them when writing these notes. They are about this compaction only: do not record them as a user request, constraint, or to-do, unless they state one for the ongoing work itself.\n\n${customInstructions}`,
-        max, sig);
+      const send: CallModel = (system, user, max, sig) => {
+        if (!valid(ctx, source)) throw new NotSent("stale");
+        return base(system, !customInstructions?.trim() ? user :
+          `${user}\n\n## Additional user instructions for this compaction\nFollow them when writing these notes. They are about this compaction only: do not record them as a user request, constraint, or to-do, unless they state one for the ongoing work itself.\n\n${customInstructions}`,
+          max, sig);
+      };
       send.sourceMap = base.sourceMap;
       return send;
     };
@@ -175,7 +177,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
     if (!customInstructions && key === lastAttempt) throw new Error("already attempted this cut");
-    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, overflow, customInstructions);
+    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, source, overflow, customInstructions);
     lastAttempt = key;
     const started = Date.now();
     const budget = new NoteJob(cfg, hooks);
@@ -192,7 +194,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     const source = sourceOf(ctx, branch);
     lastAttempt = keyOf(source, plan);
     const started = Date.now();
-    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
+    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, source);
     const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, r.budget, "catchup");
     if (r.out.details.notesPath !== out.details.notesPath) out.details.notesPath = "mixed";
     return {
@@ -283,7 +285,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     self.promise = Promise.resolve().then(async () => {
       try {
         if (ctrl.signal.aborted || !valid(ctx, source)) return;
-        const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
+        const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, source);
         lastAttempt = key;
         const budget = new NoteJob(cfg, hooks);
         const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal, reuse, budget);

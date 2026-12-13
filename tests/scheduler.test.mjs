@@ -1,0 +1,310 @@
+import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import extension from "../index.ts";
+
+// Synthetic Pi with a registry that can ignore cancellation and reply late.
+const dir = mkdtempSync(join(tmpdir(), "logbook-scheduler-"));
+process.env.PI_CODING_AGENT_DIR = dir;
+after(() => rmSync(dir, { recursive: true, force: true }));
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const reply = (text = "<segment>note</segment><card>plan</card>") =>
+  ({ stopReason: "stop", content: [{ type: "text", text }] });
+
+async function harness({ hardTokens = 40_000, complete, hooks } = {}) {
+  writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({
+    triggerTokens: 20_000, hardTokens, keepRecentTokens: 2_000, model: "fake/m",
+  }));
+  const events = {};
+  extension({
+    on(name, fn) { (events[name] ??= []).push(fn); },
+    registerCommand() {},
+    registerTool() {},
+  }, hooks);
+  const branch = Array.from({ length: 12 }, (_, i) => ({
+    id: String(i), parentId: i ? String(i - 1) : null, type: "message",
+    timestamp: new Date(1000 + i).toISOString(),
+    message: { role: "user", content: "source-".repeat(500), timestamp: 1000 + i },
+  }));
+  const model = { api: "anthropic-messages", id: "m", provider: "fake", contextWindow: 200_000, maxTokens: 4096 };
+  const calls = [];
+  const state = { session: "s", tokens: 25_000, handoffs: 0 };
+  const ctx = {
+    model, mode: "print", hasUI: false, isIdle: () => false,
+    getContextUsage: () => ({ tokens: state.tokens }),
+    sessionManager: { getSessionId: () => state.session, getBranch: () => branch.slice() },
+    modelRegistry: {
+      find: () => model,
+      complete(...args) {
+        const call = Promise.withResolvers();
+        calls.push(call);
+        return complete ? complete(...args) : call.promise;
+      },
+    },
+    compact() { state.handoffs++; },
+  };
+  const fire = async (name, event = {}) => {
+    let result;
+    for (const fn of events[name] ?? []) result = await fn(event, ctx) ?? result;
+    return result;
+  };
+  const manual = (ctrl = new AbortController(), reason = "manual") => fire("session_before_compact", {
+    reason, branchEntries: branch.slice(), preparation: { tokensBefore: state.tokens }, signal: ctrl.signal,
+  });
+  const turn = () => fire("turn_end", { outcome: "completed", entries: [] });
+  await fire("session_start");
+  return { branch, calls, ctx, fire, manual, model, state, turn };
+}
+
+test("hard and trigger coincide: a bad summary does not start a second automatic job", async () => {
+  const h = await harness({ hardTokens: 20_000, complete: async () => reply("no tags") });
+  assert.equal(await h.turn(), undefined);
+  const count = h.calls.length;
+  assert.ok(count > 0);
+  await h.fire("agent_settled");
+  await h.turn();
+  await flush();
+  assert.equal(h.calls.length, count);
+  assert.equal(h.state.handoffs, 0);
+});
+
+test("one hard turn with malformed replies: two replay attempts, one transcript, no second job", async () => {
+  const rows = [];
+  const h = await harness({
+    hardTokens: 20_000,
+    complete: async () => reply("no tags"),
+    hooks: { onAttempt: row => rows.push(row) },
+  });
+  const registry = h.ctx.modelRegistry;
+  let replays = 0;
+  registry.runtime = {
+    streamSimple(model, context, options) {
+      return { result: async () => {
+        await options.onPayload({ messages: context.messages }, model);
+        if (options.disableContinuation) replays++;
+        return reply("no tags");
+      } };
+    },
+  };
+  registry.streamSimple = (...args) => registry.runtime.streamSimple(...args);
+  await h.fire("session_start");
+  const messages = convertToLlm(h.branch.map(e => e.message));
+  await h.fire("context_with_system", { messages });
+  await registry.streamSimple(h.model, { messages }, {
+    sessionId: h.state.session, cacheRetention: "short", onPayload: async v => v,
+  }).result();
+  assert.equal(await h.turn(), undefined);
+  await h.fire("agent_settled");
+  await flush();
+  assert.deepEqual([replays, h.calls.length], [2, 1]);
+  assert.deepEqual(rows.map(e => e.transport), ["replay", "replay", "transcript"]);
+  assert.deepEqual(rows.map(e => e.error_kind), ["format", "format", "format"]);
+  assert.deepEqual(rows.map(e => e.attempt), [1, 2, 3]);
+  assert.equal(new Set(rows.map(e => e.request_id)).size, 3);
+  assert.equal(new Set(rows.map(e => e.job_id)).size, 1);
+});
+
+test("synchronous model lookup failure releases the background slot before cooldown expires", async t => {
+  const h = await harness();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  h.ctx.modelRegistry.find = () => { throw new Error("lookup"); };
+  await h.fire("agent_settled");
+  await flush();
+  assert.equal(h.calls.length, 0);
+  now += 61_000;
+  h.ctx.modelRegistry.find = () => h.model;
+  await h.fire("agent_settled");
+  assert.equal(h.calls.length, 1);
+  h.calls[0].resolve(reply());
+  await flush();
+  assert.equal((await h.turn()).entries[0].type, "compaction");
+});
+
+test("manual and hard-trigger requests share a background job, detach the abort listener and hand off once", async t => {
+  const h = await harness();
+  await h.fire("agent_settled");
+  await flush();
+  h.state.tokens = 50_000;
+  h.ctx.isIdle = () => true;
+  const abortSignals = new Set();
+  const add = AbortSignal.prototype.addEventListener;
+  t.mock.method(AbortSignal.prototype, "addEventListener", function (name, ...args) {
+    if (name === "abort") abortSignals.add(this);
+    return add.call(this, name, ...args);
+  });
+  const first = h.manual();
+  await flush();
+  assert.deepEqual(await h.manual(), { cancel: true });
+  assert.equal(await h.turn(), undefined);
+  h.calls[0].resolve(reply());
+  assert.ok((await first).compaction);
+  assert.equal(h.state.handoffs, 0);
+  assert.equal(h.calls.length, 1);
+  assert.ok(abortSignals.size);
+  for (const signal of abortSignals) assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+test("a manual result cannot survive cancellation, a new session, a fork or same-ID edits", async t => {
+  for (const name of ["abort", "session", "tree", "prefix", "kept tail", "new compaction", "shutdown"]) {
+    await t.test(name, async () => {
+      const h = await harness();
+      const ctrl = new AbortController();
+      const pending = h.manual(ctrl);
+      await flush();
+      assert.equal(h.calls.length, 1);
+      if (name === "abort") ctrl.abort();
+      if (name === "session") h.state.session = "other";
+      if (name === "tree") await h.fire("session_tree");
+      if (name === "prefix") h.branch[0].message.content = "changed";
+      if (name === "kept tail") h.branch.at(-1).message.content = "changed";
+      if (name === "new compaction") await h.fire("session_compact");
+      if (name === "shutdown") await h.fire("session_shutdown");
+      h.calls[0].resolve(reply());
+      assert.deepEqual(await pending, { cancel: true });
+      assert.equal(h.calls.length, 1);
+    });
+  }
+});
+
+test("an old job settling after a fork cannot release the new job's slot", async () => {
+  const h = await harness();
+  await h.fire("agent_settled");
+  await h.fire("session_tree");
+  await h.fire("agent_settled");
+  assert.equal(h.calls.length, 2);
+  h.calls[0].resolve(reply("<segment>old</segment><card>stale</card>"));
+  await flush();
+  await h.fire("agent_settled");
+  assert.equal(h.calls.length, 2);
+  h.calls[1].resolve(reply("<segment>new</segment><card>ok</card>"));
+  await flush();
+  const result = await h.turn();
+  assert.equal(result.entries[0].details.segments[0].text, "new");
+});
+
+test("an aborted overflow cannot fall through to Pi's default compaction", async () => {
+  const h = await harness();
+  const ctrl = new AbortController();
+  const pending = h.manual(ctrl, "overflow");
+  await flush();
+  ctrl.abort();
+  h.calls[0].reject(new Error("not for logging"));
+  assert.deepEqual(await pending, { cancel: true });
+  assert.equal(h.calls.length, 1);
+});
+
+test("headless notices are opt-in, metadata-only, including on a provider error", async t => {
+  const logs = [];
+  t.mock.method(console, "error", (...args) => logs.push(args.join(" ")));
+  const env = "PI_CONTEXT_LOGBOOK_STATUS";
+  const prior = process.env[env];
+  t.after(() => { if (prior === undefined) delete process.env[env]; else process.env[env] = prior; });
+  delete process.env[env];
+  const bad = async () => { throw new Error("secret-body"); };
+  await (await harness({ complete: bad })).manual();
+  assert.equal(logs.length, 0);
+  process.env[env] = "1";
+  await (await harness({ complete: bad })).manual();
+  await (await harness({ complete: async () => reply() })).manual();
+  assert.equal(logs.length, 2);
+  assert.match(logs[0], /"phase":"foreground"/);
+  assert.match(logs[1], /"reason":"done"/);
+  assert.doesNotMatch(logs.join(" "), /secret-body|source-|<segment>|<card>/);
+});
+
+const usage = input => ({
+  input, output: 50, reasoning: 30, imageOutput: 3, cacheRead: 0, cacheWrite: 2, cacheWrite1h: 1,
+  totalTokens: input + 52, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3, totalFromProvider: true },
+});
+
+test("length then success at the hard threshold charges both requests once, with independent IDs", async () => {
+  const rows = [];
+  const h = await harness({ hardTokens: 20_000, hooks: { onAttempt: r => rows.push(r) },
+    complete: async () => rows.length ? { ...reply(), usage: usage(8) }
+      : { ...reply("secret"), stopReason: "length", usage: usage(100) },
+  });
+  const entry = (await h.turn()).entries[0];
+  assert.deepEqual(rows.map(r => [r.error_kind, r.usage.input]), [["length", 100], [null, 8]]);
+  assert.equal(rows[0].job_id, rows[1].job_id);
+  assert.notEqual(rows[0].request_id, rows[1].request_id);
+  assert.equal(entry.usage.input, 108);
+  assert.equal(entry.usage.reasoning, 60);
+  assert.equal(entry.usage.imageOutput, 6);
+  assert.equal(entry.usage.cacheWrite1h, 2);
+  assert.equal(entry.usage.output, 100);
+  assert.equal(entry.usage.cost.totalFromProvider, true);
+  assert.equal(entry.usage.cost.total, 6);
+  assert.doesNotMatch(JSON.stringify(rows), /secret|source-|<card>/);
+});
+
+test("text plus a tool is never a transcript; failed, cancelled and empty replies keep all observable usage", async () => {
+  const valid = reply();
+  for (const [kind, extra] of [
+    ["tool", { stopReason: "toolUse" }],
+    ["tool", { content: [...valid.content, { type: "toolCall", name: "secret" }] }],
+    ["error", { stopReason: "error", errorMessage: "secret" }],
+    ["aborted", { stopReason: "aborted" }],
+    ["empty", { content: [] }],
+    ["error", { stopReason: "pending" }],
+  ]) {
+    const rows = [];
+    const h = await harness({ hooks: { onAttempt: row => rows.push(row) },
+      complete: async () => ({ ...valid, ...extra, usage: usage(7) }),
+    });
+    assert.deepEqual(await h.manual(), { cancel:true });
+    assert.deepEqual(rows.map(r => [r.error_kind, r.usage.input]), [[kind,7]]);
+    assert.doesNotMatch(JSON.stringify(rows), /secret|source-/);
+  }
+});
+
+test("discarded background work still emits a receipt; catch-up shares its segment's ledger", async () => {
+  const rows = [];
+  const h = await harness({ hooks: { onAttempt: r => rows.push(r) } });
+  await h.fire("agent_settled");
+  await h.fire("session_tree");
+  h.calls[0].resolve({ ...reply(), usage: usage(2) });
+  await flush();
+  assert.deepEqual(rows.map(r => [r.error_kind, r.usage.input]), [["aborted",2]]);
+  await h.fire("agent_settled");
+  const appended = h.branch.map(e => ({ ...e, id: "new" + e.id }));
+  h.branch.push(...appended);
+  h.calls[1].resolve({ ...reply(), usage: usage(4) });
+  await flush();
+  h.calls[2].resolve({ ...reply(), usage: usage(6) });
+  await flush();
+  const entry = (await h.turn()).entries[0];
+  assert.equal(entry.usage.input, 10);
+  assert.notEqual(rows[0].job_id, rows[1].job_id);
+  assert.equal(rows[1].job_id, rows[2].job_id);
+  assert.deepEqual(rows.map(r => r.phase), ["segment","segment","catchup"]);
+});
+
+test("retries are global, not recursive: network, format, network leaves no second retry", async () => {
+  const rows = [];
+  const h = await harness({ hooks: { onAttempt: r => rows.push(r) },
+    complete: async () => {
+      if (rows.length === 1) return { ...reply("bad tags"), usage: usage(2) };
+      throw Object.assign(new Error("secret"), { status: 503, usage: usage(1) });
+    },
+  });
+  assert.deepEqual(await h.manual(), { cancel:true });
+  assert.deepEqual(rows.map(r => r.error_kind), ["transient","format","transient"]);
+  assert.deepEqual(rows.map(r => r.usage.input), [1,2,1]);
+  assert.equal(new Set(rows.map(r => r.job_id)).size, 1);
+});
+
+test("a source mutation cannot leak an old transcript through a format retry", async () => {
+  const h = await harness();
+  const pending = h.manual();
+  await flush();
+  h.branch[0].message.content = "rewritten";
+  h.calls[0].resolve(reply("bad tags"));
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(await pending, { cancel: true });
+});
