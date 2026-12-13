@@ -97,6 +97,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
   // what will be sent (e.g. a session folded by another extension that is now
   // off), so measure the branch once and compact before the first request.
   let checkOnFirstInput = false;
+  // Unlike source receipts, a queued first input must survive its own
+  // session_compact event, but never a tree switch, restart or shutdown.
+  let inputEpoch = 0;
 
   // Idle compaction timer (opt-in): compact before the prompt cache expires.
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -106,6 +109,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
   };
 
   pi.on("session_start", async (_e, ctx) => {
+    inputEpoch++;
     invalidate();
     preparing = false;
     reload(ctx);
@@ -115,6 +119,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     requests.start(ctx);
   });
   pi.on("session_shutdown", async () => {
+    inputEpoch++;
     clearRecall();
     requests.close();
     invalidate();
@@ -425,6 +430,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     showStatus(ctx);
   });
   pi.on("session_tree", async (_e, ctx) => {
+    inputEpoch++;
     clearRecall();
     requests.clear();
     invalidate();
@@ -503,8 +509,11 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     const tokens = estimateBranchTokens(ctx.sessionManager.getBranch());
     if (tokens < cfg.triggerTokens) return;
     const content = event.images?.length ? [{ type: "text" as const, text: event.text }, ...event.images] : event.text;
+    const epoch = inputEpoch;
+    const session = ctx.sessionManager.getSessionId();
     void startCompaction(ctx, `history ~${k(tokens)} on session open`).then(() => {
       try {
+        if (epoch !== inputEpoch || session !== ctx.sessionManager.getSessionId()) return;
         pi.sendUserMessage(content);
       } catch (e) {
         if (ctx.hasUI) ctx.ui.notify(`${TAG} failed to resend your message; please send it again`, "error");

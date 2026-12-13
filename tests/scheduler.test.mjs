@@ -24,6 +24,7 @@ async function harness({ hardTokens = 40_000, complete, hooks } = {}) {
     on(name, fn) { (events[name] ??= []).push(fn); },
     registerCommand() {},
     registerTool() {},
+    sendUserMessage(text) { state.resent = text; },
   }, hooks);
   const branch = Array.from({ length: 12 }, (_, i) => ({
     id: String(i), parentId: i ? String(i - 1) : null, type: "message",
@@ -323,4 +324,20 @@ test("window errors repack the transcript instead of retrying identical content;
   const abort = await harness({ complete: async () => ({ ...reply(), stopReason: "aborted" }) });
   assert.deepEqual(await abort.manual(new AbortController(), "overflow"), { cancel:true });
   assert.equal(abort.calls.length, 1);
+});
+
+test("the pending first input survives its compaction but never crosses a session or branch", async () => {
+  for (const event of ["session_compact", "session_tree", "session_start", "session_shutdown", "changed-id"]) {
+    const h = await harness();
+    h.ctx.mode = "rpc";
+    for (const e of h.branch) e.message.content = "a".repeat(12_000);
+    let finish;
+    h.ctx.compact = options => { finish = options.onComplete; };
+    assert.deepEqual(await h.fire("input", { text: "private first input" }), { action: "handled" });
+    if (event === "changed-id") h.state.session = "other";
+    else await h.fire(event);
+    finish();
+    await flush();
+    assert.equal(h.state.resent, event === "session_compact" ? "private first input" : undefined, event);
+  }
 });
