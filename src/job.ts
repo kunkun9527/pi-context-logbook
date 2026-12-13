@@ -1,0 +1,113 @@
+// One job spans replay, transcript fallback, emergency recovery, chunks, merges
+// and catch-up. No nested caller owns another retry budget.
+import { randomUUID } from "node:crypto";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { makeAttempt, type Attempt, type Failure } from "./attempts.ts";
+import type { BudgetConfig } from "./config.ts";
+
+export interface LogbookHooks {
+  /** One terminal event per SDK invocation; never contains prompts or provider errors. */
+  onAttempt?: (event: Attempt) => void | Promise<void>;
+}
+
+export interface ModelCall {
+  text: string;
+  usage?: AssistantMessage["usage"];
+  invalid?: boolean;
+  failure?: Failure;
+}
+
+export class NoteFailure extends Error {
+  readonly kind: Failure;
+  constructor(kind: Failure) {
+    super(`summary segment/merge failed: ${kind}`);
+    this.kind = kind;
+  }
+}
+
+/** A rejected plan is not a request: no attempt record or budget charge. */
+export class NotSent extends NoteFailure {}
+
+export function failureKind(err: unknown): Failure {
+  if (err instanceof NoteFailure) return err.kind;
+  const e = err as { name?: string; status?: number; code?: string; message?: string } | null;
+  if (e?.name === "AbortError") return "aborted";
+  // Classify locally; never put the provider's message or payload on an event.
+  const reason = typeof err === "string" ? err : e?.message ?? "";
+  if (/context[_ ]length[_ ]exceeded|context (window|limit)|prompt (is )?too long|too many input tokens/i.test(reason)) return "window";
+  if ([408, 429, 500, 502, 503, 504].includes(e?.status ?? 0) ||
+      /^(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/.test(e?.code ?? "") ||
+      /\b(?:408|429|50[0234]|rate[_ ]limit(?:ed)?|timed out|temporarily unavailable|ECONNRESET|ETIMEDOUT)\b/i.test(reason)) return "transient";
+  return "error";
+}
+
+export class NoteJob {
+  readonly id = randomUUID();
+  readonly attempts: Attempt[] = [];
+  readonly deadline: number;
+  readonly limit: number;
+  private readonly observe?: LogbookHooks["onAttempt"];
+  private transient: number;
+  private corrected = false;
+  private recovered = false;
+
+  constructor(cfg: BudgetConfig, hooks?: LogbookHooks) {
+    this.deadline = Date.now() + cfg.jobTimeoutMs;
+    this.limit = cfg.maxAttempts;
+    this.transient = cfg.transportRetries;
+    this.observe = hooks?.onAttempt;
+  }
+
+  retry(kind: Failure, emergency: boolean): boolean {
+    if (this.attempts.length >= this.limit || Date.now() >= this.deadline) return false;
+    if (kind === "format" && !this.corrected) return this.corrected = true;
+    if (kind === "transient" && this.transient > 0) { this.transient--; return true; }
+    if (emergency && !this.recovered && (kind === "length" || kind === "empty" || kind === "window")) return this.recovered = true;
+    return false;
+  }
+
+  async request(phase: Attempt["phase"], transport: Attempt["transport"],
+    invoke: (signal: AbortSignal) => Promise<ModelCall>, parse: (text: string) => string[] | undefined, signal?: AbortSignal) {
+    if (signal?.aborted) throw new NoteFailure("aborted");
+    const started_ms = Date.now();
+    if (started_ms >= this.deadline) throw new NoteFailure("deadline");
+    if (this.attempts.length >= this.limit) throw new NoteFailure("budget");
+    const request_id = randomUUID();
+    const ctrl = new AbortController();
+    const stop = () => ctrl.abort();
+    const timer = setTimeout(stop, this.deadline - started_ms);
+    signal?.addEventListener("abort", stop, { once: true });
+    let res: ModelCall | undefined;
+    let parts: string[] | undefined;
+    let kind: Failure | null = null;
+    try {
+      // Let a cooperative registry report final usage on abort; don't wait for
+      // one which ignores the signal. In the latter case usage remains absent.
+      const interrupted = new Promise<never>((_, reject) => {
+        ctrl.signal.addEventListener("abort", () => setImmediate(() => reject(new NoteFailure("aborted"))), { once: true });
+      });
+      res = await Promise.race([invoke(ctrl.signal), interrupted]);
+      if (res.failure) kind = res.failure;
+      else if (res.invalid) kind = "tool";
+      else if (!res.text?.trim()) kind = "empty";
+      else if (!(parts = parse(res.text))) kind = "format";
+    } catch (e) {
+      if (e instanceof NotSent) throw e;
+      kind = failureKind(e);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    }
+    const ended_ms = Date.now();
+    if (signal?.aborted) kind = "aborted";
+    else if (ctrl.signal.aborted || ended_ms >= this.deadline) kind = "deadline";
+    const row = makeAttempt({
+      job_id: this.id, request_id, phase, transport, attempt: this.attempts.length + 1,
+      started_ms, ended_ms, outcome: kind ? "error" : "ok", error_kind: kind,
+    }, res?.usage);
+    this.attempts.push(row);
+    try { void Promise.resolve(this.observe?.(row)).catch(() => {}); } catch { /* observer isolation */ }
+    if (kind) throw new NoteFailure(kind);
+    return parts!;
+  }
+}
