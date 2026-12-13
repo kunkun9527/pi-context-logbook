@@ -1,0 +1,37 @@
+# One-time manual publishing of the approved v0.3.0 release only.
+name: Publish npm 0.3.0 (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish-0-3-0
+  cancel-in-progress: false
+
+jobs:
+  publish-030:
+    if: github.repository == 'kunkun9527/pi-context-logbook' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.3.0
+          persist-credentials: false
+      - name: Verify approved release source
+        run: |
+          test "$(git rev-parse HEAD)" = "39e15a5b55d30fee54d3dcabdf096ea78cd33229"
+          node -e 'const p = require("./package.json"); if (p.name !== "pi-context-logbook" || p.version !== "0.3.0") process.exit(1)'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - name: Publish approved tag
+        run: |
+          npm pack --ignore-scripts
+          npm publish ./pi-context-logbook-0.3.0.tgz --ignore-scripts --access public --tag latest
