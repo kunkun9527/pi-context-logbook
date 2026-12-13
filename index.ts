@@ -7,7 +7,7 @@ import { addUsage, estimateBranchTokens, noteCacheRead, noteRequest, planCompact
 import { loadConfig, type BudgetConfig } from "./src/config.ts";
 import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
-import { fetchRange, search } from "./src/recall.ts";
+import { clearRecall, fetchRange, search } from "./src/recall.ts";
 import { registerLoopGuard } from "./src/loop-guard.ts";
 import { latestState, type BudgetDetails } from "./src/state.ts";
 import { captureRequests } from "./src/request-snapshot.ts";
@@ -78,9 +78,11 @@ export default function (pi: ExtensionAPI) {
     reload(ctx);
     showStatus(ctx);
     checkOnFirstInput = true;
+    clearRecall();
     requests.start(ctx);
   });
   pi.on("session_shutdown", async () => {
+    clearRecall();
     requests.close();
     clearIdle();
     cancelBackground();
@@ -119,11 +121,14 @@ export default function (pi: ExtensionAPI) {
   const summaryCaller = (ctx: ExtensionContext, branch: SessionEntry[], plan: CompactPlan, overflow = false, customInstructions?: string) => {
     const model = summaryModel(ctx, cfg.model);
     if (!model) throw new Error(cfg.model === "main" ? "no usable main model yet (none selected, or a virtual one that has not answered); pick a summary model in /ctx-settings" : `summary model not found: ${cfg.model}`);
-    const withInstructions = (base: CallModel): CallModel => customInstructions?.trim()
-      ? (system, user, max, sig) => base(system,
+    const withInstructions = (base: CallModel): CallModel => {
+      if (!customInstructions?.trim()) return base;
+      const send: CallModel = (system, user, max, sig) => base(system,
         `${user}\n\n## Additional user instructions for this compaction\nFollow them when writing these notes. They are about this compaction only: do not record them as a user request, constraint, or to-do, unless they state one for the ongoing work itself.\n\n${customInstructions}`,
-        max, sig)
-      : base;
+        max, sig);
+      send.sourceMap = base.sourceMap;
+      return send;
+    };
     const replay = replayCaller(ctx, model, branch, requests.latest(), overflow)?.(plan);
     // The transcript is rendered to fit this budget (long tool outputs shortened first).
     return { call: withInstructions(registryCaller(ctx, model)), reuse: replay && withInstructions(replay),
@@ -327,6 +332,7 @@ export default function (pi: ExtensionAPI) {
 
   // A compaction from elsewhere (manual, Pi's own, another branch) makes a pending result stale.
   pi.on("session_compact", async (_e, ctx) => {
+    clearRecall();
     requests.clear();
     clearIdle();
     const branch = ctx.sessionManager.getBranch();
@@ -338,6 +344,7 @@ export default function (pi: ExtensionAPI) {
     showStatus(ctx);
   });
   pi.on("session_tree", async (_e, ctx) => {
+    clearRecall();
     requests.clear();
     clearIdle();
     cancelBackground();
@@ -439,7 +446,7 @@ export default function (pi: ExtensionAPI) {
       const branch = ctx.sessionManager.getBranch();
       let text: string;
       if (params.from !== undefined) text = fetchRange(branch, params.from, params.to ?? params.from, ctx.sessionManager.getSessionId(), params.full === true);
-      else if (params.query?.trim()) text = search(branch, params.query, params.limit ?? 8);
+      else if (params.query?.trim()) text = search(branch, params.query, params.limit ?? 8, ctx.sessionManager.getSessionId());
       else text = "Provide query, or from (optionally with to).";
       return { content: [{ type: "text", text }], details: undefined };
     },
