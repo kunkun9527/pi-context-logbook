@@ -28,11 +28,36 @@ export interface BudgetDetails {
   cutoff?: number;
   notesPath?: "main-cache" | "transcript" | "transcript-fallback" | "mixed";
   notesCacheRead?: number;
+  notesBreakdown?: string;
 }
 
 export function isBudgetDetails(d: unknown): d is BudgetDetails {
   const x = d as Partial<BudgetDetails> | undefined;
-  return !!x && x.kind === DETAILS_KIND && x.v === 1 && Array.isArray(x.segments) && typeof x.card === "string";
+  if (!x || x.kind !== DETAILS_KIND || x.v !== 1 || !Array.isArray(x.segments) || !x.segments.length ||
+      typeof x.card !== "string" || !Number.isSafeInteger(x.nextId)) return false;
+  if ((x.cutoff !== undefined && !Number.isSafeInteger(x.cutoff)) ||
+      (x.notesPath !== undefined && !["main-cache", "transcript", "transcript-fallback", "mixed"].includes(x.notesPath)) ||
+      (x.notesCacheRead !== undefined && (!Number.isFinite(x.notesCacheRead) || x.notesCacheRead < 0 || x.notesCacheRead > 100)) ||
+      (x.notesBreakdown !== undefined && typeof x.notesBreakdown !== "string")) return false;
+  // A merge can give the first segment an id > 1. All later segments and
+  // source ranges are appended in order; shortened is a subset of that range.
+  let prev: Segment | undefined;
+  for (const s of x.segments) {
+    if (!s || !Number.isSafeInteger(s.id) || s.id < 1 || !Number.isSafeInteger(s.from) || s.from < 1 ||
+        !Number.isSafeInteger(s.to) || s.to < s.from || typeof s.text !== "string" || !s.text.trim() ||
+        (s.merged !== undefined && typeof s.merged !== "boolean") ||
+        (prev && (s.id !== prev.id + 1 || s.from !== prev.to + 1))) return false;
+    if (s.shortened !== undefined) {
+      if (!Array.isArray(s.shortened)) return false;
+      let last = s.from - 1;
+      for (const n of s.shortened) {
+        if (!Number.isSafeInteger(n) || n <= last || n > s.to) return false;
+        last = n;
+      }
+    }
+    prev = s;
+  }
+  return !!prev && x.nextId === prev.id + 1;
 }
 
 export interface BranchState {

@@ -24,11 +24,13 @@ interface Doc {
   text: string;
 }
 
-let cache: { key: string; index: MiniSearch<Doc>; docs: Map<number, string> } | undefined;
+let cache: { session?: string; ids: string[]; index: MiniSearch<Doc>; docs: Map<number, string> } | undefined;
 
-function buildIndex(branch: SessionEntry[]): { index: MiniSearch<Doc>; docs: Map<number, string> } {
-  const key = `${branch.length}:${branch[branch.length - 1]?.id ?? ""}:${branch[0]?.id ?? ""}`;
-  if (cache?.key === key) return cache;
+export function clearRecall(): void {
+  cache = undefined;
+}
+
+function buildIndex(branch: SessionEntry[], session?: string) {
   const seq = numberEntries(branch);
   const docs = new Map<number, string>();
   for (const e of branch) {
@@ -37,9 +39,14 @@ function buildIndex(branch: SessionEntry[]): { index: MiniSearch<Doc>; docs: Map
     const text = renderEntry(e, n, INDEX_CAPS);
     if (text) docs.set(n, text);
   }
+  // Branches can share endpoints, and an edit can reuse entry IDs. Validate
+  // the searchable text itself before reusing the much costlier BM25 index.
+  const prior = cache;
+  if (prior && prior.session === session && prior.ids.length === branch.length && prior.docs.size === docs.size &&
+      branch.every((e, i) => prior.ids[i] === e.id) && [...docs].every(([n, text]) => prior.docs.get(n) === text)) return prior;
   const index = new MiniSearch<Doc>({ fields: ["text"], tokenize, searchOptions: { tokenize, prefix: true, fuzzy: 0.1 } });
   index.addAll([...docs].map(([id, text]) => ({ id, text })));
-  cache = { key, index, docs };
+  cache = { session, ids: branch.map((e) => e.id), index, docs };
   return cache;
 }
 
@@ -59,8 +66,8 @@ function snippet(text: string, terms: string[], width = 320): string {
   return `${header} ${start > 0 ? "…" : ""}${piece}${start + width < body.length ? "…" : ""}`;
 }
 
-export function search(branch: SessionEntry[], query: string, limit: number): string {
-  const { index, docs } = buildIndex(branch);
+export function search(branch: SessionEntry[], query: string, limit: number, session?: string): string {
+  const { index, docs } = buildIndex(branch, session);
   const hits = index.search(query, { combineWith: "OR" }).slice(0, limit);
   if (hits.length === 0) return `No messages match "${query}" (${docs.size} messages total). Try other keywords, or fetch by number with from/to.`;
   const lines = hits.map((h) => snippet(docs.get(h.id as number)!, h.terms));
