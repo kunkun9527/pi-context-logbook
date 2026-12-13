@@ -32,6 +32,10 @@ export interface BudgetConfig {
   mergeAtTokens: number;
   /** Target length of the merged segment. */
   mergeTargetTokens: number;
+  /** Shared by every model invocation in a logical job, including fallback and catch-up. */
+  maxAttempts: number;
+  jobTimeoutMs: number;
+  transportRetries: number;
   /** Summary model: "main" (the session's main model) or "provider/id". */
   model: string;
   thinking: ThinkingMode;
@@ -53,6 +57,9 @@ export const DEFAULT_CONFIG: Readonly<BudgetConfig> = Object.freeze({
   cardTokens: 1_500,
   mergeAtTokens: 15_000,
   mergeTargetTokens: 6_000,
+  maxAttempts: 8,
+  jobTimeoutMs: 180_000,
+  transportRetries: 1,
   model: "main",
   thinking: "compaction",
   cacheAnchor: true,
@@ -60,6 +67,9 @@ export const DEFAULT_CONFIG: Readonly<BudgetConfig> = Object.freeze({
 
 /** Valid range per numeric field (inclusive). */
 export const NUMBER_RANGES: Readonly<Record<string, readonly [number, number]>> = Object.freeze({
+  maxAttempts: [1, 64],
+  jobTimeoutMs: [100, 1_800_000],
+  transportRetries: [0, 3],
   triggerTokens: [20_000, 2_000_000],
   hardTokens: [20_000, 2_000_000],
   idleMinutes: [1, 240],

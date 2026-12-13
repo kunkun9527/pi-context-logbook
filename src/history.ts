@@ -29,8 +29,10 @@ export function estimateTextTokens(text: string): number {
 /** Keep the head and tail of a long text, marking the cut. */
 export function headTail(text: string, max: number, note = "recall can fetch the original"): string {
   if (text.length <= max) return text;
-  const head = Math.floor(max * 0.7);
-  const tail = Math.max(0, max - head);
+  let head = Math.floor(max * 0.7);
+  let tail = Math.max(0, max - head);
+  if (/[\uDC00-\uDFFF]/.test(text[head] ?? "")) head--;
+  if (/[\uDC00-\uDFFF]/.test(text[text.length - tail] ?? "")) tail--;
   return `${text.slice(0, head)}\n…[${text.length - head - tail} chars omitted; ${note}]…\n${text.slice(text.length - tail)}`;
 }
 
@@ -146,9 +148,22 @@ export function renderWithin(entries: SessionEntry[], seq: Map<string, number>, 
   }
   // Still too long: keep the newest part, which matters most for continuity.
   // Which messages survive is unknown, so all count as shortened.
-  const chars = maxTokens * 2;
+  // Keep the same token estimator as the fit check, including the marker.
+  // A fixed two-characters-per-token cut can be nearly 2x too big for CJK.
+  const marker = "…[earlier content too long, omitted; recall can fetch it]…\n";
+  const room = Math.floor(maxTokens) - estimateTextTokens(marker);
+  let start = text.length;
+  if (room > 0) {
+    let lo = Math.max(0, text.length - 4 * room);
+    while (lo < start) {
+      const mid = Math.floor((lo + start) / 2);
+      if (estimateTextTokens(text.slice(mid)) <= room) start = mid;
+      else lo = mid + 1;
+    }
+    if (/[\uDC00-\uDFFF]/.test(text[start] ?? "")) start++;
+  }
   return {
-    text: `…[earlier content too long, omitted; recall can fetch it]…\n${text.slice(text.length - chars)}`,
+    text: room < 0 ? "" : marker + text.slice(start),
     shortened: entries.map((e) => seq.get(e.id)).filter((n): n is number => n !== undefined),
   };
 }
