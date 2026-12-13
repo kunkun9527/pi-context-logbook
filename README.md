@@ -29,6 +29,11 @@ Notes:
 - Do not enable it together with `billion-context-pi-lean`: both take over compaction.
 - It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
 
+## What’s new in 0.3.0
+
+- Compaction retries and fallbacks share one budget: up to 8 attempts and 3 minutes per job by default. Notes requests respect the model’s output limit.
+- Host integrations can track every attempt, including retries. See [budgets and host accounting](docs/HOW-IT-WORKS.md#budgets-and-host-accounting).
+
 ## How it works
 
 <p align="center"><img src="assets/how-it-works.svg" alt="Four steps of a compaction: context fills up, background notes, switch in safely, next request" width="800"></p>
@@ -66,7 +71,7 @@ All fields: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#configuration).
 
 ## Tested
 
-Real-provider runs with Claude Haiku 5.5 are recorded in [docs/VERIFY.md](docs/VERIFY.md): after 6 compactions, questions about all 12 files were still answered correctly, and 6 compactions inside one run did not interrupt it. With the main model writing the notes (Pi 1.9.0), 4 of 5 compactions in one run reused the main request's cache, and questions about all 8 files were answered correctly.
+Real-provider runs with Claude Haiku 5.5 are recorded in [docs/VERIFY.md](docs/VERIFY.md): after 6 compactions, questions about all 12 files were still answered correctly, and 6 compactions inside one run did not interrupt it. In the 0.2.1 rerun, all 18 compactions across three runs reused the main request, including the first compaction in each run.
 
 ## Compared with similar extensions
 
