@@ -29,6 +29,11 @@ pi install npm:pi-context-logbook
 - 不要和 `billion-context-pi-lean` 同时启用，两者都会接管压缩。
 - 扩展不改 Pi 的任何设置：在 `/ctx-settings` 里关掉 `compaction`，或者移除这个包，Pi 就回到自带的压缩。
 
+## 0.3.0 有哪些变化
+
+- 压缩重试和回退共用一个预算：默认每次压缩最多尝试 8 次、限时 3 分钟。笔记请求遵守模型的输出上限。
+- 宿主可以逐次记录调用，包括重试。详见[作业预算与宿主计量](docs/HOW-IT-WORKS.zh-CN.md#作业预算与宿主计量)。
+
 ## 工作原理
 
 <p align="center"><img src="assets/how-it-works.zh-CN.svg" alt="一次压缩的四步：上下文涨满、后台写笔记、在安全点换入、下一次请求" width="800"></p>
@@ -66,7 +71,7 @@ Pi 1.7 及以上，笔记模型与当前主模型相同时，写笔记也能复�
 
 ## 实测
 
-真实 provider 测试（Claude Haiku 5.5）记录在 [docs/VERIFY.md](docs/VERIFY.md)：连续压缩 6 次后，关于 12 个文件的问题仍然全部答对；一次运行中压缩 6 次，没有中断。由主模型写笔记时（Pi 1.9.0），一次运行中 5 次压缩有 4 次复用了主请求的缓存，关于 8 个文件的问题全部答对。
+真实 provider 测试（Claude Haiku 5.5）记录在 [docs/VERIFY.md](docs/VERIFY.md)：连续压缩 6 次后，关于 12 个文件的问题仍然全部答对；一次运行中压缩 6 次，没有中断。0.2.1 复测 3 轮共 18 次压缩，全部复用主请求，包括每轮第一次。
 
 ## 与同类扩展对比
 
