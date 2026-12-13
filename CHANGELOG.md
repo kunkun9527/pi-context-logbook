@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0] - 2026-12-13
+
+- Bound each compaction job to one shared attempt budget and deadline. Failed synchronous attempts no longer restart the same job in the background.
+- Enforce the model's actual output and context limits for cached requests, standalone transcripts, and merge requests.
+- Add an optional per-attempt accounting hook and a missing-aware usage summary for hosts. Failed and retried requests remain visible without exposing prompts or credentials.
+- Revalidate cached request identity before sending, reject incomplete or mixed tool responses, and isolate saved notes, recall results, and queued input to their original session and branch.
+
 ## [0.2.1] - 2026-12-12
 
 - Fix: the first compaction of a session now reuses the main request too. Pi's opening system message could not be located in the replayed request, so that compaction always fell back to the standalone transcript.
