@@ -87,6 +87,8 @@ test("fit and send share a physical cap, reserve thinking room and disable neste
   assert.equal(result.maxRetries, 0);
   assert.equal(result.thinkingBudgets.high, 3072);
   assert.equal(replay.thinkingBudgets.high, 8000);
+  const partial = { reasoning: "minimal", thinkingBudgets: { minimal: undefined } };
+  assert.equal(sendOptions(model, context, partial, "note", 9000).thinkingBudgets.minimal, 1024);
   assert.equal(sendOptions(model, context, { cacheRetention: "none" }, "", 22_000).maxTokens, 4096);
   const other = { ...model, api: "openai-responses", samplingParams: { max_output_tokens: 32_000 } };
   assert.equal(sendOptions(other, context, {}, "note", 32_000).samplingParams.max_output_tokens, 4096);

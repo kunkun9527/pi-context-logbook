@@ -222,7 +222,10 @@ export function sendOptions(model: Model<Api>, context: Context, options: Models
     if (requested !== undefined) {
       const thinking = Math.min(requested, limit - 1024);
       if (!Number.isSafeInteger(thinking) || thinking < (adds ? 1024 : 0)) return;
-      if (thinking !== requested) result.thinkingBudgets = { ...options.thinkingBudgets, [level]: thinking };
+      // An explicit undefined would override the SDK's own default when it spreads the object.
+      if (thinking !== requested || (budget === undefined && options.thinkingBudgets && level in options.thinkingBudgets)) {
+        result.thinkingBudgets = { ...options.thinkingBudgets, [level]: thinking };
+      }
       if (adds && limit !== model.maxTokens) maxTokens -= thinking;
     }
   }
