@@ -182,15 +182,25 @@ Output only:
 /** One correction per logical job, not per transport or recursion level. */
 async function callTagged(job: NoteJob, phase: Attempt["phase"], transport: Attempt["transport"],
   call: CallModel, user: string, maxTokens: number, tags: string[], from: number, to: number,
-  cardTo: number, signal?: AbortSignal, urgent = false) {
+  cardTo: number, signal?: AbortSignal, urgent = false, narrow?: () => string) {
   let prompt = user;
   for (;;) {
     try {
       return await job.request(phase, transport, sig => call(SYSTEM, prompt, maxTokens, sig),
         text => parseSections(text, tags, from, to, cardTo), signal);
     } catch (e) {
-      if (!(e instanceof NoteFailure) || signal?.aborted || e instanceof NotSent ||
-          !job.retry(e.kind, urgent && transport === "transcript")) throw e;
+      if (!(e instanceof NoteFailure) || signal?.aborted) throw e;
+      // A provider can count more tokens than the local estimate. Repack once
+      // rather than resending an identical over-window transcript.
+      if (e.kind === "window" && narrow) {
+        const smaller = narrow();
+        if (estimateTextTokens(smaller) >= estimateTextTokens(prompt)) throw e;
+        if (!(e instanceof NotSent) && !job.retry("window", true)) throw e;
+        prompt = user = smaller;
+        narrow = undefined;
+        continue;
+      }
+      if (e.kind === "window" || e instanceof NotSent || !job.retry(e.kind, urgent && transport === "transcript")) throw e;
       if (e.kind === "format") {
         prompt = user + "\n\nOutput only " + tags.map(t => `<${t}>…</${t}>`).join(" and ") +
           " in order, without extra sections. Cite only the numbered messages provided.";
@@ -356,21 +366,29 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   if (notesPath !== "main-cache") {
     // The kept tail is context for the card only; cap it so the part being summarized keeps most of the budget.
     const kept = plan.kept.length ? renderWithin(plan.kept, plan.seq, Math.min(30_000, Math.floor(inputBudget / 4)), FULL_CAPS).text : "";
+    const floor = Math.min(8_000, Math.max(128, Math.floor(inputBudget / 2)));
     const budget = (card: string) =>
-      Math.max(8_000, inputBudget - (estimateTextTokens(SYSTEM) + sumTokens(segments) + estimateTextTokens(card) + estimateTextTokens(kept) + 2_000));
+      Math.max(floor, inputBudget - (estimateTextTokens(SYSTEM) + sumTokens(segments) + estimateTextTokens(card) + estimateTextTokens(kept) + 2_000));
     // History too large for one call even with tool output shortened is summarized
     // in order, one chunk per call, so no early part is skipped. Leave room for the
     // segments the earlier chunks add to later prompts.
     let chunks = splitToFit(plan.entries, plan.seq, budget(prevCard));
-    if (chunks.length > 1) chunks = splitToFit(plan.entries, plan.seq, Math.max(8_000, budget(prevCard) - cfg.mergeAtTokens));
+    if (chunks.length > 1) chunks = splitToFit(plan.entries, plan.seq, Math.max(floor, budget(prevCard) - cfg.mergeAtTokens));
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
       const last = i === chunks.length - 1;
       const nums = chunk.map((e) => plan.seq.get(e.id)).filter((n): n is number => n !== undefined);
       const from = i === 0 ? plan.from : (nums[0] ?? plan.from);
       const to = last ? plan.to : (nums[nums.length - 1] ?? plan.to);
-      const { text: transcript, shortened } = renderWithin(chunk, plan.seq, budget(card), FULL_CAPS);
-      const parts = await callTagged(job, phase, "transcript", call, segmentPrompt(cfg, segments, card, transcript, from, to, last && plan.splitTurn, last ? kept : "", keptFrom, keptTo), max, ["segment", "card"], from, to, last ? Math.max(to, keptTo) : to, signal, urgent);
+      let rendered = renderWithin(chunk, plan.seq, budget(card), FULL_CAPS);
+      const segment = (tail: string) => segmentPrompt(cfg, segments, card, rendered.text, from, to,
+        last && plan.splitTurn, last ? tail : "", keptFrom, keptTo);
+      const parts = await callTagged(job, phase, "transcript", call, segment(kept), max,
+        ["segment", "card"], from, to, last ? Math.max(to, keptTo) : to, signal, urgent, () => {
+          rendered = renderWithin(chunk, plan.seq, Math.max(128, Math.floor(estimateTextTokens(rendered.text) / 2)), FULL_CAPS);
+          return segment(kept ? "[Preserved tail omitted to fit; do not infer its contents.]" : "");
+        });
+      const { shortened } = rendered;
       segments.push({ id: nextId++, from, to, text: parts[0]!, ...(shortened.length ? { shortened } : {}) });
       card = parts[1]!;
     }

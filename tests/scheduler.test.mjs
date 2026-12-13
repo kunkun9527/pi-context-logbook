@@ -308,3 +308,19 @@ test("a source mutation cannot leak an old transcript through a format retry", a
   assert.equal(h.calls.length, 1);
   assert.deepEqual(await pending, { cancel: true });
 });
+
+test("window errors repack the transcript instead of retrying identical content; SDK abort suppresses overflow fallback", async () => {
+  const prompts = [], rows = [];
+  const h = await harness({ hooks: { onAttempt: r => rows.push(r) }, complete: async (_, c) => {
+    prompts.push(c.messages[0].content[0].text);
+    return prompts.length === 1 ? { ...reply(), stopReason:"error", errorMessage:"context_length_exceeded" } : reply();
+  } });
+  const result = await h.manual();
+  assert.ok(result.compaction);
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1].length < prompts[0].length);
+  assert.deepEqual(rows.map(r => r.error_kind), ["window",null]);
+  const abort = await harness({ complete: async () => ({ ...reply(), stopReason: "aborted" }) });
+  assert.deepEqual(await abort.manual(new AbortController(), "overflow"), { cancel:true });
+  assert.equal(abort.calls.length, 1);
+});
