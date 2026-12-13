@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { registryCaller, replayCaller, runCompaction } from "../src/compact.ts";
+import { DEFAULT_CONFIG } from "../src/config.ts";
+import { numberEntries } from "../src/history.ts";
+import { captureRequests } from "../src/request-snapshot.ts";
+import { DETAILS_KIND } from "../src/state.ts";
+
+const reply = text => ({ stopReason: "stop", content: [{ type: "text", text }] });
+const notes = "<segment>#2 new</segment><card>current</card>";
+
+async function compact({ drift, replay = true, merge = false, oversize = false } = {}) {
+  const model = { api: "anthropic-messages", provider: "fake", id: "m", baseUrl: "https://old.invalid",
+    contextWindow: 128_000, maxTokens: 4096 };
+  const branch = ["old", "new", "tail"].map((text, i) => ({
+    type: "message", id: String(i), timestamp: new Date(i).toISOString(),
+    message: { role: "user", timestamp: i, content: [{ type: "text", text }] },
+  }));
+  const plan = {
+    entries: [branch[1]], kept: [branch[2]], firstKeptEntryId: branch[2].id, from: 2, to: 2,
+    splitTurn: false, seq: numberEntries(branch), cutoff: 3,
+    prev: { kind: DETAILS_KIND, v: 1, segments: [{ id: 1, from: 1, to: 1, text: "x".repeat(9_000) }], card: "card", nextId: 2 },
+  };
+  const sends = [];
+  const runtime = {
+    streamSimple(m, _context, options) {
+      return { result: async () => {
+        await options.onPayload({}, m);
+        if (!options.disableContinuation) return;
+        sends.push({ path: "replay", options });
+        if (drift && sends.length === 1) {
+          drift(ctx);
+          return reply("missing tags: retry would typically replay");
+        }
+        return reply(notes);
+      } };
+    },
+  };
+  const registry = {
+    runtime, streamSimple: (...args) => runtime.streamSimple(...args),
+    async complete(_m, context, options) {
+      const merging = context.messages[0].content[0].text.startsWith("## Note segments to merge");
+      sends.push({ path: merging ? "merge" : "segment", options });
+      return reply(merging ? "<segment>#1–#2 combined</segment>" : notes);
+    },
+  };
+  const ctx = { model, modelRegistry: registry, sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
+  const tracker = captureRequests();
+  tracker.start(ctx);
+  try {
+    tracker.mark(ctx);
+    const input = { systemPrompt: oversize ? "y".repeat(600_000) : "prompt", messages: branch.map(e => e.message) };
+    const main = { sessionId: "s", onPayload: p => p, maxTokens: 9000, maxRetries: 7, reasoning: "high",
+      thinkingBudgets: { high: 8192 }, cacheRetention: "short" };
+    await runtime.streamSimple(model, input, main).result();
+    const reuse = replay ? replayCaller(ctx, model, branch, tracker.latest(), false)(plan) : undefined;
+    const cfg = { ...DEFAULT_CONFIG, segmentTokens: 4000, mergeAtTokens: merge ? 2000 : 15_000, mergeTargetTokens: 1000 };
+    const out = await runCompaction(plan, cfg, registryCaller(ctx, model), 60_000, undefined, reuse);
+    assert.equal(main.maxTokens, 9000);
+    assert.equal(main.thinkingBudgets.high, 8192);
+    assert.equal(main.maxRetries, 7);
+    return { sends, out };
+  } finally {
+    tracker.close();
+  }
+}
+
+test("actual registry calls clamp replay, transcript and merge without changing the main request", async () => {
+  const cached = await compact();
+  const fresh = await compact({ replay: false, merge: true });
+  assert.equal(fresh.out.merged, true);
+  const sends = [...cached.sends, ...fresh.sends];
+  assert.deepEqual(sends.map(s => s.path), ["replay", "segment", "merge"]);
+  for (const { options } of sends) {
+    assert.equal(options.maxTokens, 4096);
+    assert.equal(options.maxRetries, 0);
+  }
+  assert.equal(sends[0].options.thinkingBudgets.high, 3072);
+  assert.deepEqual(sends.slice(1).map(s => s.options.cacheRetention), ["none", "none"]);
+});
+
+test("live route change cancels stale replay retry, and oversized prefixes never dispatch", async () => {
+  const drift = ctx => { ctx.model = { ...ctx.model, baseUrl: "https://new.invalid" }; };
+  const moved = await compact({ drift });
+  assert.deepEqual(moved.sends.map(s => s.path), ["replay", "segment"]);
+  assert.equal(moved.out.details.notesPath, "transcript-fallback");
+  const large = await compact({ oversize: true });
+  assert.deepEqual(large.sends.map(s => s.path), ["segment"]);
+  assert.equal(large.sends[0].options.maxTokens, 4096);
+});

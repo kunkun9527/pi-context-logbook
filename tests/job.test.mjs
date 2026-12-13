@@ -15,7 +15,9 @@ test("single budget and ordinal across phases; no suppressed or double-charged a
   assert.equal(rows.length, 0);
   await assert.rejects(send("segment", "replay", async () => ({ text:"SECRET" })), /format/);
   await assert.rejects(send("catchup", "transcript", () => {throw Error("secret 503");}), /transient/);
-  await send("merge", "transcript", async () => ({ text: "yes" }));
+  let retained;
+  await send("merge", "transcript", async signal => { retained = signal; return { text: "yes" }; });
+  assert.equal(getEventListeners(retained, "abort").length, 0);
   await assert.rejects(send("merge", "transcript", async () => ({ text:"yes" })), /budget/);
   assert.deepEqual(rows.map(r => r.attempt), [1,2,3]);
   assert.deepEqual(rows.map(r => r.error_kind), ["format","transient",null]);
@@ -41,7 +43,9 @@ test("abort and deadline bound even noncooperative transports; no signal listene
     const job = new NoteJob({ ...DEFAULT_CONFIG, jobTimeoutMs: 60 });
     const pending = job.request("segment", "transcript", () => new Promise(() => {}), parse, ctrl.signal);
     if (abort) ctrl.abort("secret");
-    await assert.rejects(pending, abort ? /aborted/ : /deadline/);
+    const host = setTimeout(() => {}, 1000);
+    try { await assert.rejects(pending, abort ? /aborted/ : /deadline/); }
+    finally { clearTimeout(host); }
     assert.equal(getEventListeners(ctrl.signal, "abort").length, 0);
     assert.equal(job.attempts.length, 1);
     assert.equal(job.attempts[0].usage, null);

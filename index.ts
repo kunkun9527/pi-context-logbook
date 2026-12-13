@@ -4,7 +4,10 @@ import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { applyAnchor } from "./src/anchor.ts";
-import { addUsage, estimateBranchTokens, noteCacheRead, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
+import { NoteJob, type LogbookHooks } from "./src/job.ts";
+export type { Attempt } from "./src/attempts.ts";
+export type { LogbookHooks } from "./src/job.ts";
+import { estimateBranchTokens, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
 import { loadConfig, type BudgetConfig } from "./src/config.ts";
 import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
@@ -20,6 +23,7 @@ const STATUS_KEY = "context-logbook";
 /** A computed compaction, not yet written to the session. */
 interface Ready {
   source: Source;
+  budget: NoteJob;
   plan: CompactPlan;
   out: CompactOutcome;
   /** First #n covered (a catch-up round's plan starts later). */
@@ -47,7 +51,7 @@ function status(ctx: ExtensionContext, phase: "background" | "foreground" | "han
   }
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
   let cfg: BudgetConfig = loadConfig().config;
   // The loop guard is part of this extension: it runs only while compaction is on.
   const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
@@ -158,30 +162,25 @@ export default function (pi: ExtensionAPI) {
     };
     const replay = replayCaller(ctx, model, branch, requests.latest(), overflow)?.(plan);
     // The transcript is rendered to fit this budget (long tool outputs shortened first).
-    return { call: withInstructions(registryCaller(ctx, model)), reuse: replay && withInstructions(replay),
+    return { call: withInstructions(registryCaller(ctx, model, cfg.model)), reuse: replay && withInstructions(replay),
       inputBudget: Math.min(400_000, Math.floor((model.contextWindow || 128_000) * 0.6)) };
   };
 
   /** Plan and write a compaction now. Throws with a readable message.
    *  `urgent` (overflow / mid-run): if the kept recent part leaves nothing to
-   *  summarize, keep less; and retry the summary model once on failure. */
+   *  summarize, keep less; recover incomplete answers inside the same budget. */
   const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string, overflow = false): Promise<Ready> => {
     const plan = planCompaction(branch, cfg.keepRecentTokens) ?? (urgent ? planCompaction(branch, 2_000) : undefined);
     if (!plan) throw new Error("nothing to compact (recent history is within the keep-recent size)");
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
     if (!customInstructions && key === lastAttempt) throw new Error("already attempted this cut");
-    lastAttempt = key;
     const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, overflow, customInstructions);
+    lastAttempt = key;
     const started = Date.now();
-    let out: CompactOutcome;
-    try {
-      out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse);
-    } catch (e) {
-      if (!urgent || signal?.aborted) throw e;
-      out = await runCompaction(plan, cfg, call, inputBudget, signal);
-    }
-    return { source, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: false };
+    const budget = new NoteJob(cfg, hooks);
+    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, budget, "segment", urgent);
+    return { source, budget, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: false };
   };
 
   /** One more round over the messages added after `r`'s cut while it was computed,
@@ -194,21 +193,21 @@ export default function (pi: ExtensionAPI) {
     lastAttempt = keyOf(source, plan);
     const started = Date.now();
     const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
-    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse);
-    const noteUsage = addUsage(r.out.noteUsage, out.noteUsage);
-    out.details.notesCacheRead = noteCacheRead(noteUsage);
+    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, r.budget, "catchup");
     if (r.out.details.notesPath !== out.details.notesPath) out.details.notesPath = "mixed";
     return {
       ...r,
       source,
       plan,
-      out: { ...out, merged: r.out.merged || out.merged, usage: addUsage(r.out.usage, out.usage), noteUsage },
+      out: { ...out, merged: r.out.merged || out.merged },
       ms: r.ms + Date.now() - started,
       rounds: r.rounds + 1,
     };
   };
 
-  const notesLabel = (d: BudgetDetails) => `${d.notesPath ?? "unknown path"} · cache read ${d.notesCacheRead === undefined ? "unknown" : `${d.notesCacheRead}%`}`;
+  const notesLabel = (d: BudgetDetails) => (d.notesBreakdown
+    ? `${d.notesPath ?? "unknown path"} · known-input cache read ${d.notesCacheRead === undefined ? "unknown" : d.notesCacheRead + "%"} · ${d.notesBreakdown}`
+    : `${d.notesPath ?? "unknown path"} · cache read ${d.notesCacheRead === undefined ? "unknown" : `${d.notesCacheRead}%`}`);
 
   const notifyDone = (ctx: ExtensionContext, r: Ready) => {
     if (!ctx.hasUI) return status(ctx, r.background ? "background" : "foreground", "done", r.ms, r.rounds);
@@ -286,9 +285,10 @@ export default function (pi: ExtensionAPI) {
         if (ctrl.signal.aborted || !valid(ctx, source)) return;
         const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan);
         lastAttempt = key;
-        const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal, reuse);
+        const budget = new NoteJob(cfg, hooks);
+        const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal, reuse, budget);
         if (ctrl.signal.aborted) return;
-        let r: Ready = { source, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: true };
+        let r: Ready = { source, budget, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: true };
         if (!valid(ctx, source)) return;
         const now = ctx.sessionManager.getBranch();
         r = await catchUp(ctx, now, r, ctrl.signal);

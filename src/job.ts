@@ -75,7 +75,9 @@ export class NoteJob {
     const request_id = randomUUID();
     const ctrl = new AbortController();
     const stop = () => ctrl.abort();
-    const timer = setTimeout(stop, this.deadline - started_ms);
+    // A background timeout must not keep Pi alive after the host has exited.
+    const timer = setTimeout(stop, this.deadline - started_ms).unref();
+    let interrupt: (() => void) | undefined;
     signal?.addEventListener("abort", stop, { once: true });
     let res: ModelCall | undefined;
     let parts: string[] | undefined;
@@ -84,7 +86,8 @@ export class NoteJob {
       // Let a cooperative registry report final usage on abort; don't wait for
       // one which ignores the signal. In the latter case usage remains absent.
       const interrupted = new Promise<never>((_, reject) => {
-        ctrl.signal.addEventListener("abort", () => setImmediate(() => reject(new NoteFailure("aborted"))), { once: true });
+        interrupt = () => { setImmediate(() => reject(new NoteFailure("aborted"))); };
+        ctrl.signal.addEventListener("abort", interrupt, { once: true });
       });
       res = await Promise.race([invoke(ctrl.signal), interrupted]);
       if (res.failure) kind = res.failure;
@@ -94,8 +97,11 @@ export class NoteJob {
     } catch (e) {
       if (e instanceof NotSent) throw e;
       kind = failureKind(e);
+      const usage = (e as { usage?: ModelCall["usage"] } | null)?.usage;
+      if (!res && usage) res = { text: "", usage };
     } finally {
       clearTimeout(timer);
+      if (interrupt) ctrl.signal.removeEventListener("abort", interrupt);
       signal?.removeEventListener("abort", stop);
     }
     const ended_ms = Date.now();

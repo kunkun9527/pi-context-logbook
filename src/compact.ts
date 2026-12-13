@@ -4,7 +4,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import { estimateTokens, findCutPoint, findTurnStartIndex, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { NotSent } from "./job.ts";
+import { failureKind, NoteFailure, NoteJob, NotSent, type ModelCall } from "./job.ts";
+import { summarize, type Attempt } from "./attempts.ts";
+export type { ModelCall } from "./job.ts";
 import { sendOptions, prepareReplay, sameModel, type RequestSnapshot } from "./request-snapshot.ts";
 import { parseSections } from "./sections.ts";
 import type { BudgetConfig } from "./config.ts";
@@ -39,19 +41,29 @@ export function summaryModel(ctx: Pick<ExtensionContext, "model" | "modelRegistr
   return undefined;
 }
 
-export interface ModelCall {
-  text: string;
-  usage?: AssistantMessage["usage"];
-  invalid?: boolean;
+// Thinking blocks are private to the model. A final answer must be text,
+// never a tool request, an image or an intermediate stop with plausible tags.
+function terminal(msg: AssistantMessage): ModelCall {
+  const usage = msg.usage;
+  const rejected = (failure: NonNullable<ModelCall["failure"]>): ModelCall => ({ text: "", usage, failure });
+  if (msg.stopReason === "error") return rejected(failureKind(msg.errorMessage));
+  if (msg.stopReason === "aborted" || msg.stopReason === "length") return rejected(msg.stopReason);
+  if (msg.stopReason === "toolUse" || msg.content.some(c => c.type === "toolCall")) return rejected("tool");
+  if (msg.stopReason !== "stop" || msg.content.some(c => c.type !== "text" && c.type !== "thinking")) return rejected("error");
+  const text = msg.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
+  return text ? { text, usage } : rejected("empty");
 }
 
 export type CallModel = ((system: string, user: string, maxTokens: number, signal?: AbortSignal) => Promise<ModelCall>) & { sourceMap?: string };
 
 /** Summary-model call through Pi's registry (request-time auth). */
-export function registryCaller(ctx: ExtensionContext, model: Model<Api>): CallModel {
+export function registryCaller(ctx: ExtensionContext, selected: Model<Api>, ref?: string): CallModel {
   return async (system, user, maxTokens, signal) => {
+    // In particular a stale replay must not fall back via the previous host.
+    const model = ref ? summaryModel(ctx, ref) : selected;
+    if (!model) throw new NotSent("stale");
     const registry = ctx.modelRegistry as unknown as { complete?: Complete };
-    if (typeof registry.complete !== "function") throw new Error("Pi's modelRegistry has no complete() (needs pi >= 1.x)");
+    if (typeof registry.complete !== "function") throw new NotSent("error");
     const context: Context = {
       systemPrompt: system,
       messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }],
@@ -59,15 +71,7 @@ export function registryCaller(ctx: ExtensionContext, model: Model<Api>): CallMo
     const options = sendOptions(model, context, { cacheRetention: "none" }, "", maxTokens);
     if (!options) throw new NotSent("window");
     const msg = await registry.complete.call(registry, model, context, { ...options, cacheRetention: "none", signal });
-    if (msg.stopReason === "error" || msg.stopReason === "aborted") throw new Error(msg.errorMessage ?? `summary model stopped: ${msg.stopReason}`);
-    if (msg.stopReason === "length") throw new Error(`summary model hit its output limit (${maxTokens} tokens); result incomplete`);
-    const text = msg.content
-      .filter((c): c is { type: "text"; text: string } => c.type === "text")
-      .map((c) => c.text)
-      .join("")
-      .trim();
-    if (!text) throw new Error("summary model returned empty output");
-    return { text, usage: msg.usage };
+    return terminal(msg);
   };
 }
 
@@ -103,14 +107,7 @@ ${user}`;
         ...live.context,
         messages: [...live.context.messages, { role: "user", content: [{ type: "text", text: instruction }], timestamp: Date.now() }],
       }, { ...options, disableContinuation: true, signal }).result());
-      if (message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "length" ||
-          message.stopReason === "toolUse" || message.content.some((c) => c.type === "toolCall")) {
-        return { text: "", usage: message.usage, invalid: true };
-      }
-      return {
-        text: message.content.filter((c) => c.type === "text").map((c) => c.text).join("").trim(),
-        usage: message.usage,
-      };
+      return terminal(message);
     };
     send.sourceMap = replay.table;
     return send;
@@ -182,23 +179,25 @@ Output only:
 </segment>`;
 }
 
-/** Call the model and extract the tagged parts; on a format slip, ask once more. */
-async function callTagged(call: CallModel, user: string, maxTokens: number, tags: string[], from: number, to: number, cardTo: number, signal?: AbortSignal,
-  recordUsage?: (usage: ModelCall["usage"]) => void) {
-  let usage: AssistantMessage["usage"] | undefined;
-  let last = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const prompt = attempt === 0 ? user : `${user}\n\nNote: output only ${tags.map((t) => `<${t}>…</${t}>`).join(" and ")}, with no attributes on the tags and no code fences.`;
-    const res = await call(SYSTEM, prompt, maxTokens, signal);
-    recordUsage?.(res.usage);
-    usage = addUsage(usage, res.usage);
-    if (res.invalid) throw new Error("main-cache note request did not return a complete text-only answer");
-    const parts = parseSections(res.text, tags, from, to, cardTo);
-    if (parts) return { parts, usage };
-    last = res.text;
+/** One correction per logical job, not per transport or recursion level. */
+async function callTagged(job: NoteJob, phase: Attempt["phase"], transport: Attempt["transport"],
+  call: CallModel, user: string, maxTokens: number, tags: string[], from: number, to: number,
+  cardTo: number, signal?: AbortSignal, urgent = false) {
+  let prompt = user;
+  for (;;) {
+    try {
+      return await job.request(phase, transport, sig => call(SYSTEM, prompt, maxTokens, sig),
+        text => parseSections(text, tags, from, to, cardTo), signal);
+    } catch (e) {
+      if (!(e instanceof NoteFailure) || signal?.aborted || e instanceof NotSent ||
+          !job.retry(e.kind, urgent && transport === "transcript")) throw e;
+      if (e.kind === "format") {
+        prompt = user + "\n\nOutput only " + tags.map(t => `<${t}>…</${t}>`).join(" and ") +
+          " in order, without extra sections. Cite only the numbered messages provided.";
+      }
+      if (e.kind === "length" || e.kind === "empty") prompt = user + "\n\nBe concise and finish every required section.";
+    }
   }
-  const head = last.replace(/\s+/g, " ").slice(0, 160);
-  throw new Error(`summary model output lacks ${tags.map((t) => `<${t}>`).join(" or ")} (still after a retry): ${head}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -314,33 +313,8 @@ export interface CompactOutcome {
   noteUsage?: AssistantMessage["usage"];
 }
 
-export function noteCacheRead(usage: AssistantMessage["usage"] | undefined): number | undefined {
-  // Pi reports uncached input, cache reads and cache writes separately.
-  const total = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
-  return usage && total > 0 ? Math.round(100 * usage.cacheRead / total) : undefined;
-}
-
 function sumTokens(segments: Segment[]): number {
   return segments.reduce((n, s) => n + estimateTextTokens(s.text), 0);
-}
-
-export function addUsage(a: AssistantMessage["usage"] | undefined, b: AssistantMessage["usage"] | undefined): AssistantMessage["usage"] | undefined {
-  if (!a) return b;
-  if (!b) return a;
-  return {
-    input: a.input + b.input,
-    output: a.output + b.output,
-    cacheRead: a.cacheRead + b.cacheRead,
-    cacheWrite: a.cacheWrite + b.cacheWrite,
-    totalTokens: a.totalTokens + b.totalTokens,
-    cost: {
-      input: a.cost.input + b.cost.input,
-      output: a.cost.output + b.cost.output,
-      cacheRead: a.cost.cacheRead + b.cost.cacheRead,
-      cacheWrite: a.cost.cacheWrite + b.cost.cacheWrite,
-      total: a.cost.total + b.cost.total,
-    },
-  };
 }
 
 const IN_PROGRESS = "### In-progress user request (verbatim)";
@@ -350,7 +324,8 @@ function outputBudget(targetTokens: number): number {
   return Math.max(16_000, targetTokens * 4);
 }
 
-export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: CallModel, inputBudget: number, signal?: AbortSignal, reuse?: CallModel): Promise<CompactOutcome> {
+export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: CallModel, inputBudget: number, signal?: AbortSignal,
+  reuse?: CallModel, job = new NoteJob(cfg), phase: "segment" | "catchup" = "segment", urgent = false): Promise<CompactOutcome> {
   let segments = plan.prev?.segments.slice() ?? [];
   let nextId = plan.prev?.nextId ?? 1;
   const prevCard = plan.prev?.card ?? "";
@@ -363,19 +338,18 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   const keptTo = plan.kept.length ? plan.seq.get(plan.kept[plan.kept.length - 1]!.id) ?? 0 : 0;
   const max = outputBudget(cfg.segmentTokens + cfg.cardTokens);
   let card = prevCard;
-  let usage: AssistantMessage["usage"] | undefined;
   let notesPath: BudgetDetails["notesPath"] = "transcript";
   if (reuse) {
     try {
-      const res = await callTagged(reuse, segmentPrompt(cfg, segments, card,
+      const parts = await callTagged(job, phase, "replay", reuse, segmentPrompt(cfg, segments, card,
         "Use the original messages above for this range, identified by the following map. Entries outside this range are not new segment material.\n" + (reuse.sourceMap ?? ""),
         plan.from, plan.to, plan.splitTurn, plan.kept.length ? "Use the map above to locate this range in the original messages." : "", keptFrom, keptTo),
-        max, ["segment", "card"], plan.from, plan.to, Math.max(plan.to, keptTo), signal, (attempt) => { usage = addUsage(usage, attempt); });
-      segments.push({ id: nextId++, from: plan.from, to: plan.to, text: res.parts[0]! });
-      card = res.parts[1]!;
+        max, ["segment", "card"], plan.from, plan.to, Math.max(plan.to, keptTo), signal);
+      segments.push({ id: nextId++, from: plan.from, to: plan.to, text: parts[0]! });
+      card = parts[1]!;
       notesPath = "main-cache";
     } catch (e) {
-      if (signal?.aborted) throw e;
+      if (signal?.aborted || !(e instanceof NoteFailure) || ["aborted", "budget", "deadline"].includes(e.kind)) throw e;
       notesPath = "transcript-fallback";
     }
   }
@@ -396,13 +370,11 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
       const from = i === 0 ? plan.from : (nums[0] ?? plan.from);
       const to = last ? plan.to : (nums[nums.length - 1] ?? plan.to);
       const { text: transcript, shortened } = renderWithin(chunk, plan.seq, budget(card), FULL_CAPS);
-      const res = await callTagged(call, segmentPrompt(cfg, segments, card, transcript, from, to, last && plan.splitTurn, last ? kept : "", keptFrom, keptTo), max, ["segment", "card"], from, to, last ? Math.max(to, keptTo) : to, signal);
-      segments.push({ id: nextId++, from, to, text: res.parts[0]!, ...(shortened.length ? { shortened } : {}) });
-      card = res.parts[1]!;
-      usage = addUsage(usage, res.usage);
+      const parts = await callTagged(job, phase, "transcript", call, segmentPrompt(cfg, segments, card, transcript, from, to, last && plan.splitTurn, last ? kept : "", keptFrom, keptTo), max, ["segment", "card"], from, to, last ? Math.max(to, keptTo) : to, signal, urgent);
+      segments.push({ id: nextId++, from, to, text: parts[0]!, ...(shortened.length ? { shortened } : {}) });
+      card = parts[1]!;
     }
   }
-  const noteUsage = usage;
   // This section is ours: drop any copy the model carried over, then add the current one.
   card = card.replace(/\n*### In-progress user request \(verbatim\)[\s\S]*?(?=\n### (?:Goals and constraints|Decisions|Progress|Next steps and to-dos|Key files)\s*\n|$)/, "").trimEnd();
   if (plan.ask?.trim()) card += `\n\n${IN_PROGRESS}\n${headTail(plan.ask.trim(), 3_000)}`;
@@ -415,15 +387,15 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
     // The model may overshoot the target; one more pass over its own output keeps
     // the summary area bounded (an oversized merge would otherwise remerge every time).
     for (let pass = 0; pass < 2; pass++) {
-      const second = await callTagged(call, mergePrompt(cfg, segments), outputBudget(cfg.mergeTargetTokens), ["segment"], from, to, to, signal);
-      const text = second.parts[0]!;
+      const second = await callTagged(job, "merge", "transcript", call, mergePrompt(cfg, segments), outputBudget(cfg.mergeTargetTokens), ["segment"], from, to, to, signal, urgent);
+      const text = second[0]!;
       segments = [{ id: nextId++, from, to, text, merged: true, ...(shortened.length ? { shortened } : {}) }];
-      usage = addUsage(usage, second.usage);
       if (estimateTextTokens(text) <= cfg.mergeTargetTokens * 1.5) break;
     }
     merged = true;
   }
 
-  const details: BudgetDetails = { kind: DETAILS_KIND, v: 1, segments, card, nextId, cutoff: plan.cutoff, notesPath, notesCacheRead: noteCacheRead(noteUsage) };
+  const { usage, noteUsage, notesCacheRead, notesBreakdown } = summarize(job.attempts);
+  const details: BudgetDetails = { kind: DETAILS_KIND, v: 1, segments, card, nextId, cutoff: plan.cutoff, notesPath, notesCacheRead, notesBreakdown };
   return { details, summary: summaryString(details), merged, usage, noteUsage };
 }
