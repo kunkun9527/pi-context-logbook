@@ -24,7 +24,7 @@ test("replay puts its source map in the new range only and rejects the first out
   const runtime = {
     streamSimple(m, context, options) {
       return { result: async () => {
-        await options.onPayload({}, m);
+        await options.onPayload({ messages: context.messages }, m);
         if (!options.disableContinuation) return;
         prompts.push(context.messages.at(-1).content[0].text);
         const text = prompts.length === 1 ? "<segment>#999 bad</segment><card>wrong</card>"

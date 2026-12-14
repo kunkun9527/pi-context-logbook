@@ -1,0 +1,281 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { replayCaller, runCompaction } from "../src/compact.ts";
+import { DEFAULT_CONFIG } from "../src/config.ts";
+import { numberEntries } from "../src/history.ts";
+import { NoteJob } from "../src/job.ts";
+import { captureRequests, prepareReplay } from "../src/request-snapshot.ts";
+import { DETAILS_KIND, isBudgetDetails } from "../src/state.ts";
+
+const model = {
+  api: "anthropic-messages",
+  provider: "fake",
+  id: "m",
+  contextWindow: 200_000,
+  maxTokens: 16_000,
+};
+
+const msg = (id, role, content) => ({
+  type: "message",
+  id: String(id),
+  timestamp: new Date(id * 1000).toISOString(),
+  message: {
+    role,
+    timestamp: id * 1000,
+    content: typeof content === "string" ? [{ type: "text", text: content }] : content,
+  },
+});
+
+const okNotes = {
+  stopReason: "stop",
+  content: [{ type: "text", text: "<segment>#2 summary</segment><card>card</card>" }],
+  usage: {
+    input: 100,
+    output: 20,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 120,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  },
+};
+
+test("replay rejects transformed prefix drift before sending (even when adapter wraps errors) and falls back cleanly", async () => {
+  const branch = [msg(1, "user", "first"), msg(2, "assistant", "reply"), msg(3, "user", "tail")];
+  const plan = {
+    entries: [branch[0], branch[1]],
+    kept: [branch[2]],
+    firstKeptEntryId: branch[2].id,
+    from: 1,
+    to: 2,
+    splitTurn: false,
+    seq: numberEntries(branch),
+    cutoff: 4000,
+  };
+  let mutatePrefix = false;
+  let wrapAdapterError = false;
+  let replayNetworkSends = 0;
+  const runtime = {
+    streamSimple(m, context, options) {
+      return {
+        result: async () => {
+          const payload = {
+            messages: context.messages.map((item, idx) =>
+              mutatePrefix && idx === 0
+                ? { ...item, content: [{ type: "text", text: "mutated old prefix" }] }
+                : item,
+            ),
+            max_tokens: options.maxTokens ?? 1024,
+          };
+          try {
+            await options.onPayload(payload, m);
+          } catch (err) {
+            if (wrapAdapterError) return { stopReason: "error", content: [], errorMessage: String(err) };
+            throw err;
+          }
+          if (options.disableContinuation) {
+            replayNetworkSends++;
+            return okNotes;
+          }
+          return okNotes;
+        },
+      };
+    },
+  };
+  let live = branch.slice(0, 2);
+  const ctx = {
+    model,
+    modelRegistry: { runtime, streamSimple: (...args) => runtime.streamSimple(...args) },
+    sessionManager: { getSessionId: () => "s", getBranch: () => live },
+  };
+  const tracker = captureRequests();
+  tracker.start(ctx);
+  try {
+    tracker.mark(ctx);
+    await runtime.streamSimple(model, { messages: live.map((e) => e.message) }, { sessionId: "s", onPayload: (p) => p }).result();
+    live = branch;
+    const snapshot = tracker.latest();
+    assert.ok(snapshot?.matchesPayload);
+
+    for (const wrap of [false, true]) {
+      mutatePrefix = true;
+      wrapAdapterError = wrap;
+      replayNetworkSends = 0;
+      const reuse = replayCaller(ctx, model, branch, snapshot, false)(plan);
+      assert.ok(reuse);
+      const job = new NoteJob(DEFAULT_CONFIG);
+      let transcriptCalls = 0;
+      const out = await runCompaction(
+        plan,
+        DEFAULT_CONFIG,
+        async () => {
+          transcriptCalls++;
+          return { text: "<segment>#1–#2 fallback</segment><card>card</card>", usage: okNotes.usage };
+        },
+        100_000,
+        undefined,
+        reuse,
+        job,
+      );
+      assert.equal(replayNetworkSends, 0);
+      assert.equal(transcriptCalls, 1);
+      assert.equal(job.attempts.length, 1);
+      assert.equal(job.attempts[0].transport, "transcript");
+      assert.equal(out.details.notesPath, "transcript-fallback");
+    }
+  } finally {
+    tracker.close();
+  }
+});
+
+test("opaque payloads, previous_response_id, unknown imagePolicy with images, and policy/requestKey flips invalidate replay", async () => {
+  // 1) Opaque body & previous_response_id never establish a replay snapshot.
+  for (const wire of [{}, { messages: [] }, { messages: [{ role: "user" }], previous_response_id: "resp_1" }]) {
+    const branch = [msg(1, "user", "hi")];
+    const runtime = { streamSimple: (m, _c, o) => ({ result: () => o.onPayload(wire, m) }) };
+    const ctx = { model, modelRegistry: { runtime, streamSimple: runtime.streamSimple }, sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
+    const tracker = captureRequests();
+    tracker.start(ctx);
+    tracker.mark(ctx);
+    await runtime.streamSimple(model, { messages: branch.map((e) => e.message) }, { sessionId: "s", onPayload: (p) => p }).result();
+    assert.equal(tracker.latest(), undefined);
+    tracker.close();
+  }
+
+  // 2) Unknown imagePolicy refuses image-bearing history even if outbound context stripped images.
+  const imgBranch = [msg(1, "user", [{ type: "image", data: "AA==", mimeType: "image/png" }])];
+  {
+    const runtime = { streamSimple: (m, c, o) => ({ result: () => o.onPayload({ messages: c.messages }, m) }) };
+    const ctx = { model, modelRegistry: { runtime, streamSimple: runtime.streamSimple }, sessionManager: { getSessionId: () => "s", getBranch: () => imgBranch } };
+    const tracker = captureRequests(() => [], () => undefined);
+    tracker.start(ctx);
+    tracker.mark(ctx);
+    await runtime.streamSimple(model, { messages: [{ role: "user", content: [{ type: "text", text: "stripped" }] }] }, { sessionId: "s", onPayload: (p) => p }).result();
+    assert.equal(tracker.latest(), undefined);
+    tracker.close();
+  }
+
+  // 3) Valid boolean imagePolicy and host requestKey qualify snapshot, and flipping either invalidates it.
+  let blockImages = false;
+  let hostKey = "author:default";
+  {
+    const runtime = { streamSimple: (m, c, o) => ({ result: () => o.onPayload({ messages: c.messages }, m) }) };
+    const ctx = { model, modelRegistry: { runtime, streamSimple: runtime.streamSimple }, sessionManager: { getSessionId: () => "s", getBranch: () => imgBranch } };
+    const tracker = captureRequests(() => [hostKey], () => blockImages);
+    tracker.start(ctx);
+    tracker.mark(ctx);
+    await runtime.streamSimple(model, { messages: imgBranch.map((e) => e.message) }, { sessionId: "s", onPayload: (p) => p }).result();
+    const snap = tracker.latest();
+    assert.ok(snap);
+    assert.ok(prepareReplay(snap, model, "s", imgBranch, imgBranch, [], numberEntries(imgBranch), snap.time));
+
+    blockImages = true;
+    assert.equal(prepareReplay(snap, model, "s", imgBranch, imgBranch, [], numberEntries(imgBranch), snap.time), undefined);
+    blockImages = false;
+    assert.ok(prepareReplay(snap, model, "s", imgBranch, imgBranch, [], numberEntries(imgBranch), snap.time));
+
+    hostKey = "reviewer:default";
+    assert.equal(prepareReplay(snap, model, "s", imgBranch, imgBranch, [], numberEntries(imgBranch), snap.time), undefined);
+    tracker.close();
+  }
+});
+
+test("clipped kept tail discloses exact source coverage ranges and oversized split-turn request is labeled excerpt", async () => {
+  const longAsk = "REQ:" + "a".repeat(3500) + ":END";
+  const branch = [
+    msg(1, "user", longAsk),
+    msg(2, "assistant", "working"),
+    msg(3, "user", "tail huge " + "z".repeat(40_000)),
+  ];
+  const plan = {
+    entries: [branch[0], branch[1]],
+    kept: [branch[2]],
+    firstKeptEntryId: branch[2].id,
+    from: 1,
+    to: 2,
+    splitTurn: true,
+    ask: longAsk,
+    askSource: 1,
+    seq: numberEntries(branch),
+    cutoff: 4000,
+  };
+  const out = await runCompaction(
+    plan,
+    DEFAULT_CONFIG,
+    async () => ({
+      text: "<segment>#1–#2 seg</segment><card>### Progress\ndone\n\n[Source coverage: the summary model saw these preserved messages shortened or not at all; recall before relying on exact details: #2]</card>",
+    }),
+    20_000,
+  );
+  assert.match(out.details.card, /\[Source coverage: [^\n]*: #3\]/);
+  assert.equal(out.details.card.match(/\[Source coverage:/g)?.length, 1);
+  assert.match(out.details.card, /### In-progress user request #1 \(excerpt\)\nREQ:/);
+});
+
+test("observeUsage, onAttemptStart and sdkUsage separate observed cache metrics from SDK-normalized compatibility usage", async () => {
+  const branch = [msg(1, "user", "one"), msg(2, "assistant", "two"), msg(3, "user", "three")];
+  const plan = {
+    entries: [branch[0], branch[1]],
+    kept: [branch[2]],
+    firstKeptEntryId: branch[2].id,
+    from: 1,
+    to: 2,
+    splitTurn: false,
+    seq: numberEntries(branch),
+    cutoff: 4000,
+  };
+  const starts = [];
+  const observedEvents = [];
+  const job = new NoteJob(DEFAULT_CONFIG, {
+    onAttemptStart(id, signal, startedMs, phase, previous) {
+      starts.push({ id, aborted: signal.aborted, startedMs, phase, prevLen: previous.length });
+    },
+    observeUsage() {
+      // Simulate raw provider fields where cacheRead was reported (900) and cacheWrite was absent (not zero).
+      return { input: 100, output: 20, cacheRead: 900 };
+    },
+    onAttempt(row, signal, sdkUsage) {
+      observedEvents.push({ row, signal, sdkUsage });
+    },
+  });
+
+  const out = await runCompaction(
+    plan,
+    DEFAULT_CONFIG,
+    async () => ({ text: "<segment>#1–#2</segment><card>c</card>", usage: okNotes.usage }),
+    100_000,
+    undefined,
+    undefined,
+    job,
+  );
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].phase, "segment");
+  assert.equal(starts[0].prevLen, 0);
+  assert.equal(observedEvents.length, 1);
+  assert.equal(observedEvents[0].row.request_id, starts[0].id);
+  assert.equal(observedEvents[0].row.usage.cacheRead, 900);
+  assert.equal(observedEvents[0].row.presence.cacheWrite, false);
+  assert.equal(observedEvents[0].sdkUsage.cacheRead, 0);
+
+  // Pi compatibility usage comes from sdkAttempts; noteUsage comes from observed attempts.
+  assert.equal(out.usage.cacheRead, 0);
+  assert.equal(out.noteUsage, undefined); // cacheWrite missing -> incomplete observed core counters
+  assert.equal(out.details.usageSource, "sdk_normalized");
+  assert.equal(isBudgetDetails(out.details), true);
+  assert.equal(isBudgetDetails({ ...out.details, usageSource: "bad" }), false);
+
+  // Unavailable observation (undefined or thrown error) stays unknown rather than SDK zero.
+  const unknownJob = new NoteJob(DEFAULT_CONFIG, {
+    observeUsage() {
+      return undefined;
+    },
+  });
+  await unknownJob.request(
+    "segment",
+    "transcript",
+    async () => ({ text: "<segment>ok</segment><card>c</card>", usage: okNotes.usage }),
+    () => ["ok", "c"],
+  );
+  assert.equal(unknownJob.attempts[0].usage, null);
+  assert.equal(unknownJob.attempts[0].presence.usage, false);
+  assert.equal(unknownJob.sdkAttempts[0].usage.input, 100);
+});

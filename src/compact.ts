@@ -10,7 +10,7 @@ export type { ModelCall } from "./job.ts";
 import { sendOptions, prepareReplay, sameModel, type RequestSnapshot } from "./request-snapshot.ts";
 import { parseSections } from "./sections.ts";
 import type { BudgetConfig } from "./config.ts";
-import { estimateTextTokens, headTail, isNumbered, lastUserText, numberEntries, renderEntry, renderWithin, splitToFit, FULL_CAPS } from "./history.ts";
+import { estimateTextTokens, formatRanges, headTail, isNumbered, lastUserText, numberEntries, renderEntry, renderWithin, splitToFit, type Rendered, FULL_CAPS } from "./history.ts";
 import { DETAILS_KIND, latestState, segmentText, summaryString, type BudgetDetails, type Segment } from "./state.ts";
 
 export const noteRequest = new AsyncLocalStorage<{ anchor?: number }>();
@@ -103,11 +103,30 @@ For this request the numbered source map below replaces bracketed transcript hea
 ${user}`;
       const options = sendOptions(snapshot.model, live.context, snapshot.options, instruction, max);
       if (!options) throw new NotSent("window");
-      const message = await noteRequest.run({ anchor: snapshot.anchor }, () => registry.streamSimple(snapshot.model, {
-        ...live.context,
-        messages: [...live.context.messages, { role: "user", content: [{ type: "text", text: instruction }], timestamp: Date.now() }],
-      }, { ...options, disableContinuation: true, signal }).result());
-      return terminal(message);
+      let rejected = false;
+      const transform = options.onPayload;
+      const onPayload: typeof options.onPayload = snapshot.matchesPayload ? async (payload, resolved) => {
+        const after = await transform?.(payload, resolved);
+        try {
+          if (snapshot.isCurrent?.() !== false && sameModel(resolved, snapshot.model) &&
+              snapshot.matchesPayload!(after === undefined ? payload : after)) return after;
+        } catch { /* Unprovable final provider body. */ }
+        rejected = true;
+        throw new NotSent("stale");
+      } : transform;
+      try {
+        const message = await noteRequest.run({ anchor: snapshot.anchor }, () => registry.streamSimple(snapshot.model, {
+          ...live.context,
+          messages: [...live.context.messages, { role: "user", content: [{ type: "text", text: instruction }], timestamp: Date.now() }],
+        }, { ...options, onPayload, disableContinuation: true, signal }).result());
+        // Some provider adapters turn a rejected pre-send hook into an error
+        // message. This refusal is not a model attempt in either representation.
+        if (rejected) throw new NotSent("stale");
+        return terminal(message);
+      } catch (e) {
+        if (rejected) throw new NotSent("stale");
+        throw e;
+      }
     };
     send.sourceMap = replay.table;
     return send;
@@ -222,6 +241,7 @@ export interface CompactPlan {
   splitTurn: boolean;
   /** With splitTurn: the user message that started the turn being cut, verbatim. */
   ask?: string;
+  askSource?: number;
   prev?: BudgetDetails;
   /** Summary of a previous compaction we did not write (Pi's own or another extension). */
   foreignSummary?: string;
@@ -273,6 +293,7 @@ export function planCompaction(branch: SessionEntry[], keepRecentTokens: number,
     to: seq.get(entries[entries.length - 1]!.id)!,
     splitTurn,
     ask,
+    askSource: splitTurn ? seq.get(branch[turnStart]!.id) : undefined,
     prev: pending ? pending.details : state?.details,
     foreignSummary: state && !state.details ? state.entry.summary : undefined,
     seq,
@@ -327,7 +348,6 @@ function sumTokens(segments: Segment[]): number {
   return segments.reduce((n, s) => n + estimateTextTokens(s.text), 0);
 }
 
-const IN_PROGRESS = "### In-progress user request (verbatim)";
 
 /** Output allowance: reasoning models spend part of it thinking. */
 function outputBudget(targetTokens: number): number {
@@ -348,6 +368,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   const keptTo = plan.kept.length ? plan.seq.get(plan.kept[plan.kept.length - 1]!.id) ?? 0 : 0;
   const max = outputBudget(cfg.segmentTokens + cfg.cardTokens);
   let card = prevCard;
+  let tailShortened: number[] = [];
   let notesPath: BudgetDetails["notesPath"] = "transcript";
   if (reuse) {
     try {
@@ -365,10 +386,13 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   }
   if (notesPath !== "main-cache") {
     // The kept tail is context for the card only; cap it so the part being summarized keeps most of the budget.
-    const kept = plan.kept.length ? renderWithin(plan.kept, plan.seq, Math.min(30_000, Math.floor(inputBudget / 4)), FULL_CAPS).text : "";
+    const kept: Rendered = plan.kept.length
+      ? renderWithin(plan.kept, plan.seq, Math.min(30_000, Math.floor(inputBudget / 4)), FULL_CAPS)
+      : { text: "", shortened: [] };
+    tailShortened = kept.shortened;
     const floor = Math.min(8_000, Math.max(128, Math.floor(inputBudget / 2)));
     const budget = (card: string) =>
-      Math.max(floor, inputBudget - (estimateTextTokens(SYSTEM) + sumTokens(segments) + estimateTextTokens(card) + estimateTextTokens(kept) + 2_000));
+      Math.max(floor, inputBudget - (estimateTextTokens(SYSTEM) + sumTokens(segments) + estimateTextTokens(card) + estimateTextTokens(kept.text) + 2_000));
     // History too large for one call even with tool output shortened is summarized
     // in order, one chunk per call, so no early part is skipped. Leave room for the
     // segments the earlier chunks add to later prompts.
@@ -383,10 +407,13 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
       let rendered = renderWithin(chunk, plan.seq, budget(card), FULL_CAPS);
       const segment = (tail: string) => segmentPrompt(cfg, segments, card, rendered.text, from, to,
         last && plan.splitTurn, last ? tail : "", keptFrom, keptTo);
-      const parts = await callTagged(job, phase, "transcript", call, segment(kept), max,
+      const parts = await callTagged(job, phase, "transcript", call, segment(kept.text), max,
         ["segment", "card"], from, to, last ? Math.max(to, keptTo) : to, signal, urgent, () => {
           rendered = renderWithin(chunk, plan.seq, Math.max(128, Math.floor(estimateTextTokens(rendered.text) / 2)), FULL_CAPS);
-          return segment(kept ? "[Preserved tail omitted to fit; do not infer its contents.]" : "");
+          if (last && plan.kept.length) {
+            tailShortened = plan.kept.flatMap(e => plan.seq.has(e.id) ? [plan.seq.get(e.id)!] : []);
+          }
+          return segment(last && plan.kept.length ? "[Preserved tail omitted to fit; do not infer its contents.]" : "");
         });
       const { shortened } = rendered;
       segments.push({ id: nextId++, from, to, text: parts[0]!, ...(shortened.length ? { shortened } : {}) });
@@ -394,8 +421,21 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
     }
   }
   // This section is ours: drop any copy the model carried over, then add the current one.
-  card = card.replace(/\n*### In-progress user request \(verbatim\)[\s\S]*?(?=\n### (?:Goals and constraints|Decisions|Progress|Next steps and to-dos|Key files)\s*\n|$)/, "").trimEnd();
-  if (plan.ask?.trim()) card += `\n\n${IN_PROGRESS}\n${headTail(plan.ask.trim(), 3_000)}`;
+  card = card.replace(/\n*### In-progress user request(?: #[1-9][0-9]*)? \((?:verbatim|excerpt|full text)\)[\s\S]*?(?=\n### (?:Goals and constraints|Decisions|Progress|Next steps and to-dos|Key files)\s*\n|$)/g, "")
+    .replace(/\n*\[Source coverage: the summary model saw these preserved messages shortened or not at all; recall before relying on exact details: [^\n]*\]/g, "").trimEnd();
+  if (tailShortened.length) {
+    card += `
+
+[Source coverage: the summary model saw these preserved messages shortened or not at all; recall before relying on exact details: ${formatRanges(tailShortened)}]`;
+  }
+  if (plan.ask?.trim()) {
+    const request = plan.ask.trim();
+    const excerpt = headTail(request, 3_000);
+    card += `
+
+### In-progress user request${plan.askSource === undefined ? "" : ` #${plan.askSource}`} (${excerpt === request ? "full text" : "excerpt"})
+${excerpt}`;
+  }
 
   let merged = false;
   if (segments.length > 1 && sumTokens(segments) > cfg.mergeAtTokens) {
@@ -413,7 +453,8 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
     merged = true;
   }
 
-  const { usage, noteUsage, notesCacheRead, notesBreakdown } = summarize(job.attempts);
-  const details: BudgetDetails = { kind: DETAILS_KIND, v: 1, segments, card, nextId, cutoff: plan.cutoff, notesPath, notesCacheRead, notesBreakdown };
+  const { usage, noteUsage, notesCacheRead, notesBreakdown } = summarize(job.attempts, job.sdkAttempts);
+  const details: BudgetDetails = { kind: DETAILS_KIND, v: 1, segments, card, nextId, cutoff: plan.cutoff, notesPath, notesCacheRead, notesBreakdown,
+    ...(usage && { usageSource: "sdk_normalized" }) };
   return { details, summary: summaryString(details), merged, usage, noteUsage };
 }

@@ -11,7 +11,7 @@ const message = (id, role, text) => ({
 
 test("captures effective context and options only at the main payload boundary; restores the original runtime", async () => {
   const calls = [];
-  const runtime = { streamSimple(m, c, o) { calls.push({ m, c, o }); return { result: async () => o.onPayload({ wire: true }, m) }; } };
+  const runtime = { streamSimple(m, c, o) { calls.push({ m, c, o }); return { result: async () => o.onPayload({ messages: c.messages, wire: true }, m) }; } };
   const original = runtime.streamSimple;
   const tracker = captureRequests();
   const branch = [message(1, "user", "some original user text")];
@@ -25,7 +25,7 @@ test("captures effective context and options only at the main payload boundary; 
   assert.equal(tracker.latest(), undefined);
   const result = runtime.streamSimple(model, context, options);
   assert.equal(tracker.latest(), undefined);
-  assert.deepEqual(await result.result(), { wire: true, transformed: true });
+  assert.deepEqual(await result.result(), { messages: context.messages, wire: true, transformed: true });
   assert.deepEqual(tracker.latest().context, context);
   assert.deepEqual(tracker.latest().options, options);
   assert.equal(tracker.latest().anchor, 7);
@@ -42,7 +42,7 @@ test("captures effective context and options only at the main payload boundary; 
 test("replay maps branch numbers to the unchanged snapshot and Pi-converted appended messages", async () => {
   const tracker = captureRequests();
   const branch = [message(1, "user", "original user text"), message(2, "assistant", "answer")];
-  const runtime = { streamSimple(m, _c, o) { return { result: () => o.onPayload({}, m) }; } };
+  const runtime = { streamSimple(m, c, o) { return { result: () => o.onPayload({ messages: c.messages }, m) }; } };
   const ctx = { model, modelRegistry: { runtime, streamSimple: runtime.streamSimple }, sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
   tracker.start(ctx);
   tracker.mark(ctx);
@@ -72,7 +72,7 @@ test("replay skips Pi's system message entry at the start of a session", async (
   const tracker = captureRequests();
   const system = { type: "message", id: "0", timestamp: new Date(0).toISOString(), message: { role: "system", content: "", timestamp: 0 } };
   const branch = [system, message(1, "user", "original user text"), message(2, "assistant", "answer")];
-  const runtime = { streamSimple(m, _c, o) { return { result: () => o.onPayload({}, m) }; } };
+  const runtime = { streamSimple(m, c, o) { return { result: () => o.onPayload({ messages: c.messages }, m) }; } };
   const ctx = { model, modelRegistry: { runtime, streamSimple: runtime.streamSimple }, sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
   tracker.start(ctx);
   tracker.mark(ctx);

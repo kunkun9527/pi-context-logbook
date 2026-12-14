@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { Type } from "typebox";
 import { applyAnchor } from "./src/anchor.ts";
 import { NoteJob, NoteFailure, NotSent, type LogbookHooks } from "./src/job.ts";
-export type { Attempt } from "./src/attempts.ts";
+export type { Attempt, AttemptUsage } from "./src/attempts.ts";
 export { summarize as summarizeAttempts } from "./src/attempts.ts";
 export type { LogbookHooks } from "./src/job.ts";
 import { estimateBranchTokens, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
@@ -74,7 +74,11 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     return live.length >= source.length && digest(live.slice(0, source.length)) === source.digest;
   };
   const keyOf = (source: Source, plan: CompactPlan) => JSON.stringify([source.session, source.generation, source.digest, plan.firstKeptEntryId]);
-  const requests = captureRequests(() => [pi.getThinkingLevel?.(), pi.getActiveTools?.()]);
+  // Pi checks images.blockImages during conversion, even mid-session.
+  const requests = captureRequests(
+    () => [pi.getThinkingLevel?.(), pi.getActiveTools?.(), hooks?.requestKey?.()],
+    () => (pi as ExtensionAPI & { getSettings?: () => { images?: { blockImages?: unknown } } }).getSettings?.()?.images?.blockImages,
+  );
 
   const details = (ctx: ExtensionContext): BudgetDetails | undefined => latestState(ctx.sessionManager.getBranch())?.details;
 

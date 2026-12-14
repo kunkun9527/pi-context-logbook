@@ -115,9 +115,11 @@ test("main compaction appends only Pi messages and one numbered, no-tool instruc
   const actual = h.requests.at(-1);
   assert.deepEqual(actual.model, main);
   assert.deepEqual(actual.context.messages.slice(0, -1), [...context.messages, ...h.branch.slice(-2).map(e => e.message)]);
-  const { signal, disableContinuation, ...rest } = actual.options;
-  const { signal: mainSignal, ...mainOpts } = options;
+  const { signal, disableContinuation, onPayload, ...rest } = actual.options;
+  const { signal: mainSignal, onPayload: mainOnPayload, ...mainOpts } = options;
   assert.deepEqual(rest, mainOpts);
+  assert.equal(typeof onPayload, "function");
+  assert.notEqual(onPayload, mainOnPayload);
   assert.notEqual(signal, mainSignal);
   assert.equal(disableContinuation, true);
   const instruction = actual.context.messages.at(-1);

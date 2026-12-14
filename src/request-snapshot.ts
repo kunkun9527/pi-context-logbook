@@ -20,6 +20,8 @@ export interface RequestSnapshot {
   anchor?: number;
   /** Invalidated by a new request, changed settings or session teardown. */
   isCurrent?: () => boolean;
+  /** Validate the final, provider-specific body before a replay can be sent. */
+  matchesPayload?: (payload: unknown) => boolean;
 }
 
 function entryHash(entry: SessionEntry): string {
@@ -43,7 +45,31 @@ function shape(model: Model<Api>, context: Context, o: ModelsSimpleStreamOptions
     o.transport, o.maxTokens])).digest("base64");
 }
 
-export function captureRequests(live?: () => unknown) {
+/** Provider bodies use one of these ordered conversation arrays. Compare all
+ * non-transport fields and only the old conversation prefix, not the note's
+ * appended transcript/instruction. Ambiguous or opaque bodies cannot replay. */
+function effectiveShape(payload: unknown, prefix?: number) {
+  if (!payload || Object.getPrototypeOf(payload) !== Object.prototype) return;
+  const body = payload as Record<string, unknown>;
+  const keys = ["messages", "input", "contents"].filter(k => Array.isArray(body[k]));
+  if (keys.length !== 1) return;
+  const key = keys[0]!;
+  const messages = body[key] as unknown[];
+  if (body.previous_response_id != null || !messages.length || (prefix !== undefined && messages.length <= prefix)) return;
+  const stable = { ...body, [key]: messages.slice(0, prefix ?? messages.length) };
+  // These output limits are chosen independently for the note, after the
+  // context window fit check. Everything else is part of the receipt.
+  delete stable.max_tokens;
+  delete stable.max_completion_tokens;
+  delete stable.max_output_tokens;
+  if (stable.generationConfig && Object.getPrototypeOf(stable.generationConfig) === Object.prototype) {
+    const { maxOutputTokens: _, ...generationConfig } = stable.generationConfig as Record<string, unknown>;
+    stable.generationConfig = generationConfig;
+  }
+  return { size: messages.length, hash: createHash("sha256").update(JSON.stringify(stable)).digest("base64") };
+}
+
+export function captureRequests(live?: () => unknown, imagePolicy?: () => unknown) {
   let pending: { ctx: ExtensionContext; session: string; anchor?: number } | undefined;
   let latest: RequestSnapshot | undefined;
   let generation = 0;
@@ -80,7 +106,16 @@ export function captureRequests(live?: () => unknown) {
           // currently known reasoning/cache fields).
           const copied = Object.fromEntries(Object.entries(rest).map(([k, v]) =>
             [k, typeof v === "function" ? v : structuredClone(v)])) as ModelsSimpleStreamOptions;
-          const host = () => [candidate.ctx.getSystemPrompt?.(), candidate.ctx.thinkingLevel, live?.()];
+          const host = () => [candidate.ctx.getSystemPrompt?.(), candidate.ctx.thinkingLevel, live?.(), imagePolicy?.()];
+          const branch = candidate.ctx.sessionManager.getBranch();
+          // An SDK without a current blockImages getter cannot qualify an old
+          // image-bearing prefix. Check original history too: a running image
+          // filter may have removed the evidence from the outbound context.
+          if (typeof imagePolicy?.() !== "boolean" &&
+              (context.messages.some(hasImage) || branch.some(e => {
+                const raw = e.type === "message" ? e.message : e.type === "custom_message" ? e : undefined;
+                return raw !== undefined && hasImage(raw as { content?: unknown });
+              }))) return stream.call(this, model, context, options);
           const signature = shape(model, context, options, host());
           snapshot = {
             isCurrent: () => {
@@ -97,7 +132,7 @@ export function captureRequests(live?: () => unknown) {
             context: structuredClone(context),
             options: copied,
             session: candidate.session,
-            prefix: candidate.ctx.sessionManager.getBranch().map(entryHash),
+            prefix: branch.map(entryHash),
             anchor: candidate.anchor,
           };
         } catch { /* exotic context/options must not prevent a main request */ }
@@ -106,7 +141,11 @@ export function captureRequests(live?: () => unknown) {
           onPayload: async (payload, resolved) => {
             const result = await onPayload(payload, resolved);
             if (snapshot && generation === id && sameModel(resolved, snapshot.model)) {
-              latest = { ...snapshot, time: Date.now() };
+              try {
+                const receipt = effectiveShape(result === undefined ? payload : result);
+                if (receipt) latest = { ...snapshot, time: Date.now(),
+                  matchesPayload: body => effectiveShape(body, receipt.size)?.hash === receipt.hash };
+              } catch { /* Unknown body: keep the main request, not a replay snapshot. */ }
               snapshot = undefined;
             }
             return result;
@@ -133,6 +172,10 @@ export function captureRequests(live?: () => unknown) {
     close,
     latest: () => latest,
   };
+}
+
+function hasImage(message: { content?: unknown }): boolean {
+  return Array.isArray(message.content) && message.content.some(p => p?.type === "image");
 }
 
 function entryMessage(entry: SessionEntry): Message | undefined {
@@ -166,7 +209,7 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
   const suffix = appended.flatMap((e) => entryMessage(e) ?? []);
   // The SDK applies the user's blockImages policy after convertToLlm. Do not
   // guess that policy or let appended raw images bypass it.
-  if (suffix.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === "image"))) return;
+  if (suffix.some(hasImage)) return;
   const messages = [...context.messages, ...suffix];
   const positions = new Map<string, number>();
   for (const [i, message] of messages.entries()) {

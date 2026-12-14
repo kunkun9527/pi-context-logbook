@@ -28,6 +28,7 @@ export interface BudgetDetails {
   cutoff?: number;
   notesPath?: "main-cache" | "transcript" | "transcript-fallback" | "mixed";
   notesCacheRead?: number;
+  usageSource?: "sdk_normalized";
   notesBreakdown?: string;
 }
 
@@ -37,6 +38,7 @@ export function isBudgetDetails(d: unknown): d is BudgetDetails {
       typeof x.card !== "string" || !Number.isSafeInteger(x.nextId)) return false;
   if ((x.cutoff !== undefined && !Number.isSafeInteger(x.cutoff)) ||
       (x.notesPath !== undefined && !["main-cache", "transcript", "transcript-fallback", "mixed"].includes(x.notesPath)) ||
+      (x.usageSource !== undefined && x.usageSource !== "sdk_normalized") ||
       (x.notesCacheRead !== undefined && (!Number.isFinite(x.notesCacheRead) || x.notesCacheRead < 0 || x.notesCacheRead > 100)) ||
       (x.notesBreakdown !== undefined && typeof x.notesBreakdown !== "string")) return false;
   // A merge can give the first segment an id > 1. All later segments and

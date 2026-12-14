@@ -187,7 +187,7 @@ test("run: split turn puts the in-progress user request into the card", async ()
   assert.ok(plan.splitTurn);
   const { call } = fakeCall(["<segment>s</segment><card>c</card>"]);
   const out = await runCompaction(plan, DEFAULT_CONFIG, call, 100_000);
-  assert.match(out.details.card, /In-progress user request \(verbatim\)\n请把 README 全部翻译成英文/);
+  assert.match(out.details.card, /In-progress user request #1 \(full text\)\n请把 README 全部翻译成英文/);
 });
 
 test("run: a second mid-run compaction in the same turn keeps the request verbatim, once", async () => {
@@ -204,7 +204,7 @@ test("run: a second mid-run compaction in the same turn keeps the request verbat
   const { call } = fakeCall(["<segment>s</segment><card>### Progress\np\n\n### In-progress user request (verbatim)\n旧\n\n### Key files\nk</card>"]);
   const out = await runCompaction(plan, DEFAULT_CONFIG, call, 100_000);
   assert.equal(out.details.card.match(/In-progress user request/g).length, 1);
-  assert.match(out.details.card, /### Key files\nk\n\n### In-progress user request \(verbatim\)\n把所有日志按日期归档$/);
+  assert.match(out.details.card, /### Key files\nk\n\n### In-progress user request #1 \(full text\)\n把所有日志按日期归档$/);
   assert.doesNotMatch(out.details.card, /旧/);
 });
 

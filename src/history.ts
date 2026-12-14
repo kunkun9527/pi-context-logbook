@@ -147,7 +147,7 @@ export function renderWithin(entries: SessionEntry[], seq: Map<string, number>, 
     if (estimateTextTokens(text) <= maxTokens) return { text, shortened: caps === base ? [] : shortenedAt(entries, seq, caps, base) };
   }
   // Still too long: keep the newest part, which matters most for continuity.
-  // Which messages survive is unknown, so all count as shortened.
+  // Walk the minimum-cap render in order to identify exactly which sources\n  // were shortened by the caps or cut by the final suffix selection.
   // Keep the same token estimator as the fit check, including the marker.
   // A fixed two-characters-per-token cut can be nearly 2x too big for CJK.
   const marker = "…[earlier content too long, omitted; recall can fetch it]…\n";
@@ -162,9 +162,19 @@ export function renderWithin(entries: SessionEntry[], seq: Map<string, number>, 
     }
     if (/[\uDC00-\uDFFF]/.test(text[start] ?? "")) start++;
   }
+  let offset = 0;
+  const shortened = new Set(shortenedAt(entries, seq, MIN_CAPS, base));
+  for (const e of entries) {
+    const n = seq.get(e.id);
+    if (n === undefined) continue;
+    const rendered = renderEntry(e, n, MIN_CAPS);
+    if (!rendered) continue;
+    if (offset < start) shortened.add(n);
+    offset += rendered.length + 2; // renderEntries joins nonempty bodies with two LFs.
+  }
   return {
     text: room < 0 ? "" : marker + text.slice(start),
-    shortened: entries.map((e) => seq.get(e.id)).filter((n): n is number => n !== undefined),
+    shortened: [...shortened].sort((a, b) => a - b),
   };
 }
 

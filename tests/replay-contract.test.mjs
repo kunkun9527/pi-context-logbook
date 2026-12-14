@@ -13,7 +13,7 @@ async function capture() {
   const live = { tools: ["t", "u"], prompt: "system", level: "high" };
   const tracker = captureRequests(() => [live.level, live.tools]);
   const branch = [{ type: "message", id: "a", timestamp: new Date(1).toISOString(), message: context.messages[0] }];
-  const runtime = { streamSimple: (m, _c, o) => ({ result: () => o.onPayload({}, m) }) };
+  const runtime = { streamSimple: (m, c, o) => ({ result: () => o.onPayload({ messages: c.messages }, m) }) };
   const ctx = {
     model: { ...model }, getSystemPrompt: () => live.prompt, modelRegistry: { runtime, streamSimple: runtime.streamSimple },
     sessionManager: { getSessionId: () => "s", getBranch: () => branch },

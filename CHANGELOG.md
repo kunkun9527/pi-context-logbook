@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Verify the transformed provider request prefix (`messages` / `input` / `contents`, ignoring independent output token caps) and `images.blockImages` policy before sending a cached replay; reject opaque bodies, `previous_response_id` continuations, and mid-session prefix drift before dispatch without charging a model attempt.
+- Disclose exact clipped or omitted preserved-tail message ranges in the task card (`[Source coverage: ...]`), label split-turn in-progress user requests with their source message number and `(full text)` / `(excerpt)`, and attribute suffix-cut truncation only to entries actually shortened or dropped.
+- Extend `LogbookHooks` with optional `onAttemptStart`, `observeUsage`, `requestKey`, and the `sdkUsage` argument on `onAttempt`; keep observed cache/usage rollups separate from SDK-normalized Pi compatibility usage (`BudgetDetails.usageSource = "sdk_normalized"`).
+
 ## [0.3.0] - 2026-12-13
 
 - Bound each compaction job to one shared attempt budget and deadline. Failed synchronous attempts no longer restart the same job in the background.

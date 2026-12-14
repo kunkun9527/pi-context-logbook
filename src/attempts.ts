@@ -8,6 +8,8 @@ const costs = ["input", "output", "cacheRead", "cacheWrite", "total"] as const;
 type Counter = typeof counters[number];
 type Cost = typeof costs[number];
 
+export type AttemptUsage = Partial<Record<Counter, number>> & { cost?: Partial<Usage["cost"]> };
+
 export type Failure = "length" | "error" | "aborted" | "empty" | "format" | "tool" | "transient" | "window" | "deadline" | "budget" | "stale";
 
 export interface Attempt {
@@ -20,7 +22,7 @@ export interface Attempt {
   error_kind: Failure | null;
   started_ms: number;
   ended_ms: number;
-  usage: (Partial<Record<Counter, number>> & { cost?: Partial<Usage["cost"]> }) | null;
+  usage: AttemptUsage | null;
   presence: Record<Counter, boolean> & {
     usage: boolean;
     hasCost: boolean;
@@ -40,7 +42,7 @@ function read<K extends string>(source: Partial<Record<K, number>> | undefined, 
 }
 
 /** Detach the record both from mutable SDK responses and from host observers. */
-export function makeAttempt(fields: Omit<Attempt, "usage" | "presence">, raw?: Usage): Attempt {
+export function makeAttempt(fields: Omit<Attempt, "usage" | "presence">, raw?: AttemptUsage): Attempt {
   const { request_id, job_id, phase, transport, attempt, outcome, error_kind, started_ms, ended_ms } = fields;
   const tokens = read(raw, counters);
   const prices = read(raw?.cost, costs);
@@ -112,8 +114,12 @@ function cacheShare(rows: readonly Attempt[]) {
   return { known, percent: total > 0 ? Math.round(100 * hit / total) : undefined };
 }
 
-export function summarize(attempts: readonly Attempt[]) {
+export function summarize(attempts: readonly Attempt[], sdkAttempts: readonly Attempt[] = attempts) {
   const all = rollup(attempts);
+  // When a host observes provider fields, keep the SDK-normalized usage
+  // separately for Pi's compaction entry compatibility. Never use it for the
+  // observed totals or cache hit rate.
+  const sdkUsage = sdkAttempts === attempts ? all.usage : rollup(sdkAttempts).usage;
   // A merge counts towards the bill but is not an attempt to reuse the main prefix.
   const notes = attempts.filter(r => r.phase !== "merge");
   const noteUsage = notes.length === attempts.length ? all.usage : rollup(notes).usage;
@@ -130,5 +136,5 @@ export function summarize(attempts: readonly Attempt[]) {
     }
     notesBreakdown = parts.join(", ");
   }
-  return { ...all, noteUsage, notesCacheRead, notesBreakdown };
+  return { ...all, usage: sdkUsage, noteUsage, notesCacheRead, notesBreakdown };
 }

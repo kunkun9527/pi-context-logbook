@@ -24,9 +24,9 @@ async function compact({ drift, replay = true, merge = false, oversize = false }
   };
   const sends = [];
   const runtime = {
-    streamSimple(m, _context, options) {
+    streamSimple(m, context, options) {
       return { result: async () => {
-        await options.onPayload({}, m);
+        await options.onPayload({ messages: context.messages }, m);
         if (!options.disableContinuation) return;
         sends.push({ path: "replay", options });
         if (drift && sends.length === 1) {

@@ -2,12 +2,19 @@
 // and catch-up. No nested caller owns another retry budget.
 import { randomUUID } from "node:crypto";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { makeAttempt, type Attempt, type Failure } from "./attempts.ts";
+import { makeAttempt, type Attempt, type AttemptUsage, type Failure } from "./attempts.ts";
 import type { BudgetConfig } from "./config.ts";
 
 export interface LogbookHooks {
   /** One terminal event per SDK invocation; never contains prompts or provider errors. */
-  onAttempt?: (event: Attempt) => void | Promise<void>;
+  onAttempt?: (event: Attempt, signal: AbortSignal, sdkUsage?: AttemptUsage | null) => void | Promise<void>;
+  /** Replace SDK-normalized counts with observed fields before aggregating. */
+  observeUsage?: (usage: ModelCall["usage"], signal: AbortSignal) => AttemptUsage | undefined;
+  /** Correlation only. A rejected plan never reaches the SDK or emits a terminal event. */
+  onAttemptStart?: (id: string, signal: AbortSignal, started_ms: number, phase: Attempt["phase"],
+    previous: readonly Attempt[]) => void;
+  /** Optional host-scoped replay identity key (e.g. role or active feature toggles). */
+  requestKey?: () => unknown;
 }
 
 export interface ModelCall {
@@ -44,9 +51,12 @@ export function failureKind(err: unknown): Failure {
 export class NoteJob {
   readonly id = randomUUID();
   readonly attempts: Attempt[] = [];
+  readonly sdkAttempts: Attempt[] = [];
   readonly deadline: number;
   readonly limit: number;
+  private readonly prepare?: LogbookHooks["onAttemptStart"];
   private readonly observe?: LogbookHooks["onAttempt"];
+  private readonly observeUsage?: LogbookHooks["observeUsage"];
   private transient: number;
   private corrected = false;
   private recovered = false;
@@ -55,7 +65,9 @@ export class NoteJob {
     this.deadline = Date.now() + cfg.jobTimeoutMs;
     this.limit = cfg.maxAttempts;
     this.transient = cfg.transportRetries;
+    this.prepare = hooks?.onAttemptStart;
     this.observe = hooks?.onAttempt;
+    this.observeUsage = hooks?.observeUsage;
   }
 
   retry(kind: Failure, emergency: boolean): boolean {
@@ -89,6 +101,7 @@ export class NoteJob {
         interrupt = () => { setImmediate(() => reject(new NoteFailure("aborted"))); };
         ctrl.signal.addEventListener("abort", interrupt, { once: true });
       });
+      try { this.prepare?.(request_id, ctrl.signal, started_ms, phase, this.attempts.slice()); } catch { /* observer isolation */ }
       res = await Promise.race([invoke(ctrl.signal), interrupted]);
       if (res.failure) kind = res.failure;
       else if (res.invalid) kind = "tool";
@@ -107,12 +120,22 @@ export class NoteJob {
     const ended_ms = Date.now();
     if (signal?.aborted) kind = "aborted";
     else if (ctrl.signal.aborted || ended_ms >= this.deadline) kind = "deadline";
-    const row = makeAttempt({
+    const identity: Omit<Attempt, "usage" | "presence"> = {
       job_id: this.id, request_id, phase, transport, attempt: this.attempts.length + 1,
       started_ms, ended_ms, outcome: kind ? "error" : "ok", error_kind: kind,
-    }, res?.usage);
+    };
+    const sdk = res?.usage;
+    const sdkRow = makeAttempt(identity, sdk);
+    let row = sdkRow;
+    if (this.observeUsage) {
+      // An unavailable observation is unknown, never an SDK-zero sample.
+      let observed: AttemptUsage | undefined;
+      try { observed = this.observeUsage(sdk, ctrl.signal); } catch { /* observer isolation */ }
+      row = makeAttempt(identity, observed);
+    }
+    this.sdkAttempts.push(sdkRow);
     this.attempts.push(row);
-    try { void Promise.resolve(this.observe?.(row)).catch(() => {}); } catch { /* observer isolation */ }
+    try { void Promise.resolve(this.observe?.(row, ctrl.signal, sdkRow.usage)).catch(() => {}); } catch { /* observer isolation */ }
     if (kind) throw new NoteFailure(kind);
     return parts!;
   }
