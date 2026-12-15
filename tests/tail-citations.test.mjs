@@ -138,3 +138,25 @@ test("only a format failure may fall back to the first answer's independently ch
     assert.deepEqual(f.job.attempts.map(a => a.error_kind), ["format", failure]);
   }
 });
+
+test("bare paragraphs followed by bracketed items preserve an unnumbered, multiline task card", async () => {
+  const initial = [
+    "#4 Used blue.", "#5 Chose a square.", "#6 Added a border.", "#7–#9 Mixed.",
+    "#10 Tail.", "#11 Tail.", "#12 Tail.",
+  ].join("\n\n");
+  const keep = ["[#4] Blue.", "[#5] Square.", "[#6] Border.", "[#7–#8] Rounded corners."].join("\n");
+  const revised = keep + "\n[#9–#10] Tail.\n[#11–#12] Tail.";
+  const current = [
+    "### Goals and constraints\n- Make a badge.",
+    "### Decisions\n- Use blue.",
+    "### Progress\n- 草图已保存。",
+    "### Next steps and to-dos\n1. Check the preview.\n   Keep the margin.",
+    "### Key files\n- badge.svg",
+  ].join("\n\n");
+  const f = fixture([answer(initial, "Previous draft."), answer(revised, current)]);
+  const { details } = await f.run();
+  assert.equal(f.prompts.length, 2);
+  assert.equal(details.segments.at(-1).text, keep);
+  assert.equal(details.card, current);
+  assert.equal(details.segments.at(-1).mixedOmission, undefined);
+});
