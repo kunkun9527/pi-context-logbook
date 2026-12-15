@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
-import { NoteJob, NotSent } from "../src/job.ts";
+import { NoteFailure, NoteJob, NotSent, publicFailureReason } from "../src/job.ts";
 import { DEFAULT_CONFIG, parseConfig } from "../src/config.ts";
 
 const parse = text => text === "yes" ? [text] : undefined;
@@ -52,4 +52,14 @@ test("abort and deadline bound even noncooperative transports; no signal listene
     await assert.rejects(job.request("segment", "replay", () => assert.fail("late send"), parse, ctrl.signal));
     assert.equal(job.attempts.length, 1);
   }
+});
+
+test("compaction notifications accept only fixed failure categories", () => {
+  const format = new NoteFailure("format");
+  format.message = "synthetic private payload";
+  assert.equal(publicFailureReason(format), "format");
+  assert.equal(publicFailureReason(new NotSent("window")), "window");
+  assert.equal(publicFailureReason(new Error("synthetic private payload")), "internal");
+  assert.equal(publicFailureReason({ kind: "format" }), "internal");
+  assert.equal(publicFailureReason(new NoteFailure("synthetic private payload")), "internal");
 });

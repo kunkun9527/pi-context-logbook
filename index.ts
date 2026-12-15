@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { applyAnchor } from "./src/anchor.ts";
-import { NoteJob, NoteFailure, NotSent, type LogbookHooks } from "./src/job.ts";
+import { NoteJob, NoteFailure, NoteSetupFailure, NotSent, publicFailureReason, type LogbookHooks } from "./src/job.ts";
 export type { Attempt, AttemptUsage } from "./src/attempts.ts";
 export { summarize as summarizeAttempts } from "./src/attempts.ts";
 export type { LogbookHooks } from "./src/job.ts";
@@ -45,8 +45,15 @@ interface Source {
 
 const digest = (branch: SessionEntry[]) => createHash("sha256").update(JSON.stringify(branch)).digest("hex");
 
+function failureLabel(reason: ReturnType<typeof publicFailureReason>): string {
+  if (reason === "format") return "(format): invalid note sections or source numbers";
+  if (reason === "model-unavailable") return "(model-unavailable): choose a summary model in /ctx-settings";
+  if (reason === "unchanged-cut") return "(unchanged-cut): add new material or pass instructions to /compact";
+  return `(${reason})`;
+}
+
 function status(ctx: ExtensionContext, phase: "background" | "foreground" | "handoff",
-  reason: "done" | "failed" | NoteFailure["kind"], ms: number, rounds = 0) {
+  reason: "done" | "host" | ReturnType<typeof publicFailureReason>, ms: number, rounds = 0) {
   if (!ctx.hasUI && process.env.PI_CONTEXT_LOGBOOK_STATUS === "1") {
     console.error(TAG, JSON.stringify({ phase, reason, ms, rounds }));
   }
@@ -161,7 +168,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
   /** Summary-model caller (with optional /compact instructions) and the transcript budget. */
   const summaryCaller = (ctx: ExtensionContext, branch: SessionEntry[], plan: CompactPlan, source: Source, overflow = false, customInstructions?: string) => {
     const model = summaryModel(ctx, cfg.model);
-    if (!model) throw new Error(cfg.model === "main" ? "no usable main model yet (none selected, or a virtual one that has not answered); pick a summary model in /ctx-settings" : `summary model not found: ${cfg.model}`);
+    if (!model) throw new NoteSetupFailure("model-unavailable");
     const withInstructions = (base: CallModel): CallModel => {
       const send: CallModel = (system, user, max, sig) => {
         if (!valid(ctx, source)) throw new NotSent("stale");
@@ -183,10 +190,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
    *  summarize, keep less; recover incomplete answers inside the same budget. */
   const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string, overflow = false): Promise<Ready> => {
     const plan = planCompaction(branch, cfg.keepRecentTokens) ?? (urgent ? planCompaction(branch, 2_000) : undefined);
-    if (!plan) throw new Error("nothing to compact (recent history is within the keep-recent size)");
+    if (!plan) throw new NoteSetupFailure("no-older-history");
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
-    if (!customInstructions && key === lastAttempt) throw new Error("already attempted this cut");
+    if (!customInstructions && key === lastAttempt) throw new NoteSetupFailure("unchanged-cut");
     const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, source, overflow, customInstructions);
     lastAttempt = key;
     const started = Date.now();
@@ -226,7 +233,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     const d = r.out.details;
     const segTokens = d.segments.reduce((n, s) => n + estimateTextTokens(s.text), 0);
     const how = r.background ? ` in the background${r.rounds > 1 ? ` (+${r.rounds - 1} catch-up round)` : ""}` : "";
-    ctx.ui.notify(`${TAG} compacted #${r.from}–#${r.plan.to}: notes ${d.segments.length} seg ~${segTokens} tokens, card ~${estimateTextTokens(d.card)}${r.out.merged ? " (merged)" : ""}, took ${Math.round(r.ms / 1000)}s${how}; ${notesLabel(d)}`, "info");
+    const hint = d.segments.some(s => s.to >= r.from && s.mixedOmission)
+      ? "; a mixed-source item was omitted, use recall to check the original messages" : "";
+    ctx.ui.notify(`${TAG} compacted #${r.from}–#${r.plan.to}: notes ${d.segments.length} seg ~${segTokens} tokens, card ~${estimateTextTokens(d.card)}${r.out.merged ? " (merged)" : ""}, took ${Math.round(r.ms / 1000)}s${how}; ${notesLabel(d)}${hint}`, "info");
   };
 
   // Background compaction: started once usage reaches the trigger, never blocks;
@@ -309,8 +318,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
       } catch (e) {
         if (ctrl.signal.aborted || !valid(ctx, source)) return;
         retryAfter = Date.now() + 60_000;
-        status(ctx, "background", e instanceof NoteFailure ? e.kind : "failed", Date.now() - started);
-        if (ctx.hasUI) ctx.ui.notify(`${TAG} background compaction failed; automatic retry on new material in a minute at the earliest`, "warning");
+        const reason = publicFailureReason(e);
+        status(ctx, "background", reason, Date.now() - started);
+        if (ctx.hasUI) ctx.ui.notify(`${TAG} background compaction failed ${failureLabel(reason)}; automatic retry on new material in a minute at the earliest`, "warning");
       } finally {
         if (job === self) {
           job = undefined;
@@ -366,8 +376,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     } catch (e) {
       if (stale() || (e instanceof NoteFailure && e.kind === "aborted")) return { cancel: true };
       // Only a live overflow may fall back to Pi's own compaction.
-      status(ctx, "foreground", e instanceof NoteFailure ? e.kind : "failed", Date.now() - started);
-      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed${overflow ? "; falling back to Pi's default compaction by the main model this time" : ""}`, "error");
+      const reason = publicFailureReason(e);
+      status(ctx, "foreground", reason, Date.now() - started);
+      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed ${failureLabel(reason)}${overflow ? "; falling back to Pi's default compaction by the main model this time" : ""}`, "error");
       return overflow ? undefined : { cancel: true };
     } finally {
       if (foreground === ctrl) foreground = undefined;
@@ -406,8 +417,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
         if (signal.aborted || !valid(ctx, r.source)) return;
       } catch (e) {
         if (!signal.aborted) {
-          status(ctx, "foreground", e instanceof NoteFailure ? e.kind : "failed", Date.now() - started);
-          if (ctx.hasUI) ctx.ui.notify(`${TAG} mid-run compaction failed; the run continues`, "warning");
+          const reason = publicFailureReason(e);
+          status(ctx, "foreground", reason, Date.now() - started);
+          if (ctx.hasUI) ctx.ui.notify(`${TAG} mid-run compaction failed ${failureLabel(reason)}; the run continues`, "warning");
         }
         return; // Do not immediately run a second budget at triggerTokens.
       } finally {
@@ -453,9 +465,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
       compacting = undefined;
       showStatus(ctx);
       if (!err || /cancelled|Already compacted/.test(err.message)) return;
-      status(ctx, "handoff", "failed", Date.now() - started);
+      status(ctx, "handoff", "host", Date.now() - started);
       const hint = /Nothing to compact/.test(err.message) ? "; the history since the last compaction is within Pi's own compaction.keepRecentTokens" : "";
-      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed${hint}`, "error");
+      if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed (host)${hint}`, "error");
     };
     try {
       if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (${why})…`);

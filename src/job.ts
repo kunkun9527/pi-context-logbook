@@ -32,6 +32,28 @@ export class NoteFailure extends Error {
   }
 }
 
+/** Setup can fail before there is a model attempt to account for. */
+export class NoteSetupFailure extends Error {
+  readonly kind: "model-unavailable" | "no-older-history" | "unchanged-cut";
+  constructor(kind: NoteSetupFailure["kind"]) {
+    super(kind);
+    this.kind = kind;
+  }
+}
+
+/** Only fixed categories, never exception text, may reach the host UI. */
+export function publicFailureReason(error: unknown) {
+  const kind = error instanceof NoteFailure || error instanceof NoteSetupFailure ? error.kind : undefined;
+  switch (kind) {
+    case "length": case "error": case "aborted": case "empty": case "format":
+    case "tool": case "transient": case "window": case "deadline": case "budget":
+    case "stale": case "model-unavailable": case "no-older-history": case "unchanged-cut":
+      return kind;
+    default:
+      return "internal";
+  }
+}
+
 /** A rejected plan is not a request: no attempt record or budget charge. */
 export class NotSent extends NoteFailure {}
 

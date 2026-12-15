@@ -341,3 +341,67 @@ test("the pending first input survives its compaction but never crosses a sessio
     assert.equal(h.state.resent, event === "session_compact" ? "private first input" : undefined, event);
   }
 });
+
+function observeUI(h) {
+  const notices = [];
+  h.ctx.hasUI = true;
+  h.ctx.mode = "rpc";
+  h.ctx.ui = { notify: (text, level) => notices.push({ text, level }), setStatus() {} };
+  return notices;
+}
+
+test("invalid note sources produce safe failure notices without changing cancellation or overflow fallback", async () => {
+  for (const path of ["manual", "overflow", "background", "mid-run"]) {
+    const h = await harness({
+      hardTokens: path === "mid-run" ? 20_000 : 40_000,
+      complete: async () => reply("<segment>#999 private detail</segment><card>private card</card>"),
+    });
+    const notices = observeUI(h);
+    if (path === "background") {
+      await h.fire("agent_settled");
+      await flush();
+    } else if (path === "mid-run") {
+      assert.equal(await h.turn(), undefined);
+    } else {
+      assert.deepEqual(await h.manual(undefined, path), path === "overflow" ? undefined : { cancel: true });
+    }
+    assert.equal(h.calls.length, 2);
+    assert.equal(notices.length, 1, path);
+    const { text, level } = notices[0];
+    assert.match(text, /compaction failed \(format\).*source numbers/);
+    assert.doesNotMatch(text, /private|#999|source-|<segment>|<card>/);
+    assert.equal(level, path === "manual" || path === "overflow" ? "error" : "warning");
+    assert.equal(text.includes("falling back"), path === "overflow");
+    if (path === "manual") {
+      assert.deepEqual(await h.manual(), { cancel: true });
+      assert.match(notices[1].text, /\(unchanged-cut\)/);
+      assert.equal(h.calls.length, 2);
+    }
+  }
+});
+
+test("missing model, short history and unexpected errors are distinguishable without leaking exception text", async () => {
+  for (const reason of ["model-unavailable", "no-older-history", "internal", "error"]) {
+    const h = await harness({ complete: async () => { throw new Error("synthetic private message"); } });
+    const notices = observeUI(h);
+    if (reason === "model-unavailable") h.ctx.modelRegistry.find = () => undefined;
+    if (reason === "no-older-history") h.branch.splice(1);
+    if (reason === "internal") h.ctx.modelRegistry.find = () => { throw new Error("synthetic private message"); };
+    assert.deepEqual(await h.manual(), { cancel: true });
+    assert.equal(notices.length, 1);
+    assert.ok(notices[0].text.includes(`(${reason})`), notices[0].text);
+    assert.doesNotMatch(notices[0].text, /private|fake\/m|source-/);
+  }
+});
+
+test("a successful partial recovery discloses mixed-source omissions in the UI", async () => {
+  const h = await harness({ complete: async (_model, context) => {
+    const [, end] = /## New transcript #\d+–#(\d+)/.exec(context.messages[0].content[0].text);
+    return reply(`<segment>#1 Keep.\n#${end}–#${+end + 1} Mixed.</segment><card>Plan</card>`);
+  } });
+  const notices = observeUI(h);
+  const result = await h.manual();
+  assert.ok(result.compaction.details.segments[0].mixedOmission);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /compacted .*omitted.*recall/);
+});
