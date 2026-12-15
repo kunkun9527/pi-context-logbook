@@ -29,11 +29,12 @@ Notes:
 - Do not enable it together with `billion-context-pi-lean`: both take over compaction.
 - It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
 
-## What’s new in 0.4.0
+## What’s new in 0.4.1
 
-- Before a note reuses the main request, Logbook checks that the request about to be sent still starts exactly like the main request. If it does not, the note falls back to the standalone transcript before anything is sent.
-- When the kept recent messages had to be shortened to fit, the task card says which ones, so the model knows to `recall` them before relying on exact details.
-- Host integrations get optional hooks for correlating attempts and recording provider-reported usage. See [budgets and host accounting](docs/HOW-IT-WORKS.md#budgets-and-host-accounting).
+- Compaction no longer fails when the summary model also writes notes for the recent messages that stay verbatim: those items are dropped. An item that straddles the boundary gets one correction; if it still cannot be kept, the notice says so and the model is pointed to `recall`.
+- A response stream that closes early is retried within the existing retry budget.
+- A failed compaction notice names the reason, such as `(format)`, without showing model output.
+- The docs explain Pi's own check before manual `/compact` (`Nothing to compact (session too small)`), which can require far more history than 20K on large-window models.
 
 ## How it works
 

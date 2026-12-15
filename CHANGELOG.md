@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.4.1] - 2026-12-15
 
 - Recover independently sourced notes when the summary model also lists messages that Pi will keep verbatim. Mixed items get the existing correction when available; unresolved omissions are marked for `recall`. Citation numbers and retry budgets do not change.
 - Retry a recognized premature response-stream closure within the existing transport budget, even when the SDK does not report an HTTP status.
