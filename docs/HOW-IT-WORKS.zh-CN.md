@@ -29,6 +29,8 @@ pi-context-logbook 是一个为长会话压缩上下文的 Pi 扩展。会话超
 
 `context-logbook.json` 可设 `maxAttempts`（默认 8，范围 1–64）、`jobTimeoutMs`（180000，100–1800000）、`transportRetries`（1，0–3）。同一作业的复用、转录、分块、追赶和合并共用预算和截止时间，格式最多修正一次。相同来源及切点不会自动重启；手动附新指令是新任务。实际发送使用经过模型上限和剩余窗口核验的输出及思考预算；放不下的请求不发。
 
+即使 SDK 只返回错误文字，已识别的响应流提前关闭也按暂态传输失败处理。在同一作业预算内，重试沿用当前提示（包括已加上的格式纠正）；未完成的流内容不会作为笔记保存。
+
 宿主可用默认导出 `logbook(pi, { onAttempt: (row, signal, sdkUsage) => record(row) })` 注册。每次 SDK 尝试结束触发一条不可变事件（丢弃的任务也包括在内），并传入该次尝试的 `AbortSignal` 及 SDK 标准化用量快照。此外还提供可选钩子：发出前关联用 `onAttemptStart`、汇总前用厂商实测字段替换 SDK 归零计数的 `observeUsage`（此时 Pi 兼容层 `usage` 独立保留并标注 `details.usageSource = "sdk_normalized"`），以及把宿主维度纳入复用失效键的 `requestKey`。事件字段为 `job_id`、唯一 `request_id`、从 1 起的 `attempt`、`phase`（segment/merge/catchup）、`transport`（replay/transcript）、`started_ms`、`ended_ms`、`outcome`、`error_kind`、用量计数、费用来源标记和字段存在位。不会发送提示、密钥、回复或错误原文，不等待回调完成。无 UI 时设置 `PI_CONTEXT_LOGBOOK_STATUS=1` 即可在 stderr 查看阶段、原因、用时和轮数。
 
 按请求去重后将事件数组传给具名导出 `summarizeAttempts(rows)`，不要重复累加汇总值。某字段任一笔缺失，则 `totals` 中该项为 null；核心用量与费用齐全才生成兼容 Pi 的 `usage`。仅全为厂商实账才标 `cost.totalFromProvider=true`。推理、图片输出、长缓存写入不再叠加到父项。笔记缓存率按已知输入加权，不含合并；混合或缺失时分路径显示覆盖。以 SDK 可见数据为准，无法还原 SDK 已自行补零的字段或取消后未返回的用量。

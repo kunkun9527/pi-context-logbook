@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Recover independently sourced notes when the summary model also lists messages that Pi will keep verbatim. Mixed items get the existing correction when available; unresolved omissions are marked for `recall`. Citation numbers and retry budgets do not change.
+- Retry a recognized premature response-stream closure within the existing transport budget, even when the SDK does not report an HTTP status.
 - Show a safe failure category in compaction notices without exposing model output or raw errors.
 - Clarify Pi's version-dependent history threshold for manual compaction and the tradeoff of lowering it.
 
