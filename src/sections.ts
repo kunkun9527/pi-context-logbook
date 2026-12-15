@@ -30,3 +30,31 @@ export function parseSections(text: string, tags: string[], from: number, to: nu
   }
   if (!rest && parts.length) return parts;
 }
+
+/** Narrow recovery for otherwise valid segment + card answers. The original
+ *  parser remains strict: first validate the whole envelope and BOTH endpoints
+ *  against the visible input, then keep only independently anchored old items.
+ *  A continuation belongs to its entire item, not to the next surviving line. */
+export function recoverTailItems(text: string, from: number, to: number, cardTo: number) {
+  if (cardTo <= to) return;
+  const parts = parseSections(text, ["segment", "card"], from, cardTo);
+  if (!parts || validSources(parts[0]!, to)) return;
+
+  // An indented reference can be nested under a different item. Never
+  // promote it to an independent note, or reinterpret examples in fences.
+  if (/`{3,}|~{3,}/.test(parts[0]!)) return;
+  const kept: string[] = [];
+  let mixed = false;
+  for (const item of parts[0]!.split(/(?=^(?:[-*+][ \t]+)?\[?#\d)/m)) {
+    const anchor = /^(?:[-*+][ \t]+)?(\[?)#(\d+)(?:[ \t]*[-–—][ \t]*#?\d+)?(\]?)[ \t]+/.exec(item);
+    if (!anchor || !!anchor[1] !== !!anchor[3] || Number(anchor[2]) < from) return;
+    const body = item.slice(anchor[0].length);
+    if (!body.trim() || /^[-–—][ \t]*#?\d/.test(body)) return;
+    if (validSources(item, to)) kept.push(item);
+    // A crossing range or any old reference in a discarded item means
+    // we may lose information. Never clamp, renumber or keep its prose.
+    else if (Array.from(item.matchAll(/#(\d+)/g)).some(m => Number(m[1]) <= to)) mixed = true;
+  }
+  if (!kept.length) return;
+  return { parts: [kept.join("").trim(), parts[1]!], mixed };
+}

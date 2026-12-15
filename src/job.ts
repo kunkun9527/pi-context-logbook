@@ -70,6 +70,11 @@ export class NoteJob {
     this.observeUsage = hooks?.observeUsage;
   }
 
+  /** Called by a parser before request() charges the in-flight attempt. */
+  canCorrectAfterCurrent(): boolean {
+    return !this.corrected && this.attempts.length + 1 < this.limit;
+  }
+
   retry(kind: Failure, emergency: boolean): boolean {
     if (this.attempts.length >= this.limit || Date.now() >= this.deadline) return false;
     if (kind === "format" && !this.corrected) return this.corrected = true;

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import extension from "../index.ts";
+import { fetchRange } from "../src/recall.ts";
 import { numberEntries } from "../src/history.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "logbook-cache-"));
@@ -16,7 +17,7 @@ const notes = "<segment>#1 Notes</segment><card>Task card</card>";
 const usage = { input: 1000, cacheRead: 8000, cacheWrite: 1000, output: 80, totalTokens: 10080, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const reply = (text = notes) => ({ stopReason: "stop", content: [{ type: "text", text }], usage });
 
-function harness({ selection = "main", legacy = false, device = main, replayReplies = [] } = {}) {
+function harness({ selection = "main", legacy = false, device = main, replayReplies = [], noteReply, tokens = 0 } = {}) {
   writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({ model: selection, keepRecentTokens: 2_000, thinking: "turn" }));
   const handlers = {};
   const commands = {};
@@ -50,6 +51,7 @@ function harness({ selection = "main", legacy = false, device = main, replayRepl
         assert.equal(wire.wireFlag, true);
         payloads.push(wire);
         if (options.disableContinuation) {
+          if (noteReply) return noteReply(context);
           const res = replayReplies.shift();
           if (res instanceof Error) throw res;
           return res ?? reply();
@@ -60,14 +62,14 @@ function harness({ selection = "main", legacy = false, device = main, replayRepl
   };
   const ctx = {
     model: device, hasUI: true, mode: "tui",
-    getContextUsage: () => ({ tokens: 0 }),
+    getContextUsage: () => ({ tokens }),
     ui: { notify: (value) => notices.push(value), setStatus() {} },
     sessionManager: { getSessionId: () => "main-session", getBranch: () => branch.slice() },
     modelRegistry: {
       ...(legacy ? {} : { runtime }),
       streamSimple(...args) { return runtime.streamSimple(...args); },
       find: () => ({ ...device, id: "different" }),
-      complete: async (model, context, options) => { legacyCalls.push({ model, context, options }); return reply(); },
+      complete: async (model, context, options) => { legacyCalls.push({ model, context, options }); return noteReply ? noteReply(context) : reply(); },
     },
   };
   const fire = async (event, value = {}) => {
@@ -202,4 +204,55 @@ test("compacted main prefix and its own cache-anchor hook are reused by the note
   assert.deepEqual(findPart(h.payloads[0]).cache_control, { type: "ephemeral" });
   assert.deepEqual(findPart(h.payloads[1]), findPart(h.payloads[0]));
   assert.equal(h.legacyCalls.length, 0);
+});
+
+test("tail citations do not cancel host compaction or corrupt retained source numbers", async (t) => {
+  for (const route of ["manual transcript", "automatic hard threshold", "captured prefix"]) {
+    await t.test(route, async () => {
+      let keptFrom, expectedOldRow;
+      const generated = [];
+      const h = harness({
+        selection: route === "captured prefix" ? "main" : "fake/different",
+        tokens: route === "automatic hard threshold" ? 235_000 : 0,
+        noteReply(context) {
+          const text = context.messages.at(-1).content[0].text;
+          const [, start, end] = /## New transcript #(\d+)–#(\d+)/.exec(text) ?? [];
+          const [, first, last] = /## Preserved tail #(\d+)–#(\d+)/.exec(text) ?? [];
+          assert.ok(start && end && first && last, "fixture must exercise a real segment/tail boundary");
+          assert.equal(+first, +end + 1);
+          assert.ok(+end > +start);
+          keptFrom = +first;
+          const clean = `#${start}–#${+end - 1}`;
+          const retryClean = `[#${start}–#${end}]`;
+          const initial = `${clean} A verified earlier decision.\n\n#${end}–#${first} Cross-boundary contamination.\n\n#${last} Tail-only contamination.`;
+          const correction = `${retryClean} A verified earlier decision.\n[#${first}–#${last}] Bracketed tail-only contamination.`;
+          expectedOldRow = `${retryClean} A verified earlier decision.`;
+          const segment = generated.length === 0 ? initial : correction;
+          generated.push(segment);
+          return reply(`<segment>${segment}</segment><card>#${last} Current status belongs here.</card>`);
+        },
+      });
+      if (route === "captured prefix") await h.sendMain();
+      const before = structuredClone(h.branch);
+      const result = route === "automatic hard threshold"
+        ? (await h.fire("turn_end", { outcome: "completed", entries: [] }))?.entries[0]
+        : (await h.compact())?.compaction;
+      assert.ok(generated.length >= 1, "the registry saw the expected real segment/tail boundary");
+      assert.ok(result, "tail-only contamination must not cancel host compaction");
+      assert.equal(result.details.notesPath, route === "captured prefix" ? "main-cache" : "transcript");
+      assert.equal(generated.length, 2, "request exactly one correction for the initial crossing row");
+      const saved = result.details.segments.at(-1).text;
+      assert.equal(saved, expectedOldRow);
+      assert.match(saved, /A verified earlier decision/);
+      assert.doesNotMatch(saved, /contamination/);
+      assert.match(result.details.card, /Current status belongs here/);
+      const seq = numberEntries(before);
+      assert.equal(result.firstKeptEntryId, before.find(e => seq.get(e.id) === keptFrom)?.id);
+      const restored = JSON.parse(JSON.stringify([...h.branch, { ...result, type: "compaction" }]));
+      for (const n of [keptFrom - 1, keptFrom]) {
+        assert.equal(fetchRange(restored, n, n, "synthetic", true), fetchRange(before, n, n, "synthetic", true));
+      }
+      assert.deepEqual(h.branch, before, "input history and retained tail must not be rewritten");
+    });
+  }
 });

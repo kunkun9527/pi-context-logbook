@@ -13,6 +13,8 @@ export interface Segment {
   to: number;
   text: string;
   merged?: boolean;
+  /** At least one item mixed old and preserved sources and could not be separated. */
+  mixedOmission?: boolean;
   /** #n the summary model saw only shortened (or not at all); shown as a note after the text. */
   shortened?: number[];
 }
@@ -47,6 +49,7 @@ export function isBudgetDetails(d: unknown): d is BudgetDetails {
   for (const s of x.segments) {
     if (!s || !Number.isSafeInteger(s.id) || s.id < 1 || !Number.isSafeInteger(s.from) || s.from < 1 ||
         !Number.isSafeInteger(s.to) || s.to < s.from || typeof s.text !== "string" || !s.text.trim() ||
+        (s.mixedOmission !== undefined && typeof s.mixedOmission !== "boolean") ||
         (s.merged !== undefined && typeof s.merged !== "boolean") ||
         (prev && (s.id !== prev.id + 1 || s.from !== prev.to + 1))) return false;
     if (s.shortened !== undefined) {
@@ -83,7 +86,10 @@ export function segmentText(s: Segment): string {
   const note = s.shortened?.length
     ? `\n[The summary model saw these messages only shortened; recall them before relying on their exact details: ${formatRanges(s.shortened)}]`
     : "";
-  return `${SEGMENT_OPEN} id="${s.id}" covers="#${s.from}-#${s.to}"${s.merged ? ' merged="true"' : ""}>\n${s.text.trim()}${note}\n</history-segment>`;
+  const omission = s.mixedOmission
+    ? `\n[A mixed item citing preserved messages was omitted. Use recall to check #${s.from}–#${s.to} for missing details.]`
+    : "";
+  return `${SEGMENT_OPEN} id="${s.id}" covers="#${s.from}-#${s.to}"${s.merged ? ' merged="true"' : ""}>\n${s.text.trim()}${note}${omission}\n</history-segment>`;
 }
 
 export function cardText(card: string): string {
