@@ -15,9 +15,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const reply = (text = "<segment>note</segment><card>plan</card>") =>
   ({ stopReason: "stop", content: [{ type: "text", text }] });
 
-async function harness({ hardTokens = 40_000, complete, hooks } = {}) {
+async function harness({ hardTokens = 40_000, complete, hooks, config = {} } = {}) {
   writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({
-    triggerTokens: 20_000, hardTokens, keepRecentTokens: 2_000, model: "fake/m",
+    triggerTokens: 20_000, hardTokens, keepRecentTokens: 2_000, model: "fake/m", ...config,
   }));
   const events = {};
   extension({
@@ -404,4 +404,74 @@ test("a successful partial recovery discloses mixed-source omissions in the UI",
   assert.ok(result.compaction.details.segments[0].mixedOmission);
   assert.equal(notices.length, 1);
   assert.match(notices[0].text, /compacted .*omitted.*recall/);
+});
+
+test("stream disconnection during format correction shares one bounded transport retry", async t => {
+  for (const persistent of [false, true]) {
+    await t.test(persistent ? "persistent disconnection does not commit" : "one disconnection preserves correction and recovers", async () => {
+      const rows = [];
+      const prompts = [];
+      const h = await harness({
+        hooks: { onAttempt: row => rows.push(row) },
+        complete: async (_model, context) => {
+          const prompt = context.messages.at(-1).content[0].text;
+          prompts.push(prompt);
+          if (prompts.length === 1) return reply("<segment>malformed");
+          if (prompts.length === 2 || persistent) return {
+            stopReason: "error", content: [{ type: "text", text: "<segment>partial</segment><card>not completed</card>" }],
+            errorMessage: "stream error: stream disconnected before completion: stream closed before response.completed",
+          };
+          return reply("<segment>verified note</segment><card>verified card</card>");
+        },
+      });
+      const branch = structuredClone(h.branch);
+      const result = await h.manual();
+      assert.deepEqual(h.branch, branch);
+      assert.equal(h.state.handoffs, 0);
+      assert.equal(prompts.length, 3);
+      assert.notEqual(prompts[0], prompts[1]);
+      assert.equal(prompts[1], prompts[2], "resend the exact corrective prompt");
+      assert.deepEqual(rows.map(row => row.error_kind), ["format", "transient", persistent ? "transient" : null]);
+      assert.equal(new Set(rows.map(row => row.request_id)).size, 3);
+      assert.equal(new Set(rows.map(row => row.job_id)).size, 1);
+      assert.equal(rows[1].usage, null, "a disconnected partial response has no observed usage");
+      if (persistent) assert.deepEqual(result, { cancel: true });
+      else {
+        assert.match(result.compaction.summary, /verified note/);
+        assert.doesNotMatch(result.compaction.summary, /partial|not completed/);
+      }
+    });
+  }
+});
+
+test("known disconnects cannot bypass opt-out, the attempt cap, deadline, cancellation or stale source guards", async t => {
+  for (const scenario of ["opt-out", "cap", "deadline", "cancel", "stale"]) {
+    await t.test(scenario, async t => {
+      const rows = [];
+      const controller = new AbortController();
+      const config = scenario === "opt-out" ? { transportRetries: 0 } : scenario === "cap" ? { maxAttempts: 2 } : {};
+      let now = Date.now();
+      if (scenario === "deadline") {
+        config.jobTimeoutMs = 100;
+        t.mock.method(Date, "now", () => now);
+      }
+      const h = await harness({
+        config, hooks: { onAttempt: row => rows.push(row) },
+        complete: async () => {
+          if (!rows.length) return reply("<segment>malformed");
+          assert.equal(rows.length, 1, "no third model request");
+          if (scenario === "deadline") now += 101;
+          if (scenario === "cancel") controller.abort();
+          if (scenario === "stale") h.branch[0].message.content = "new content";
+          return { stopReason: "error", content: [], errorMessage: "stream closed before response.completed" };
+        },
+      });
+      assert.deepEqual(await h.manual(controller), { cancel: true });
+      assert.equal(h.calls.length, 2);
+      assert.equal(h.state.handoffs, 0);
+      assert.deepEqual(rows.map(row => row.error_kind), [
+        "format", scenario === "cancel" ? "aborted" : scenario === "deadline" ? "deadline" : "transient",
+      ]);
+    });
+  }
 });

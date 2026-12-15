@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
-import { NoteFailure, NoteJob, NotSent, publicFailureReason } from "../src/job.ts";
+import { failureKind, NoteFailure, NoteJob, NotSent, publicFailureReason } from "../src/job.ts";
 import { DEFAULT_CONFIG, parseConfig } from "../src/config.ts";
 
 const parse = text => text === "yes" ? [text] : undefined;
@@ -62,4 +62,58 @@ test("compaction notifications accept only fixed failure categories", () => {
   assert.equal(publicFailureReason(new Error("synthetic private payload")), "internal");
   assert.equal(publicFailureReason({ kind: "format" }), "internal");
   assert.equal(publicFailureReason(new NoteFailure("synthetic private payload")), "internal");
+});
+
+test("premature stream termination is transient, not a generic stream error", () => {
+  const disconnect = "stream disconnected before completion: stream closed before response.completed";
+  for (const error of [
+    disconnect, `stream error: ${disconnect}`,
+    `Error Code stream_error: ${disconnect}`, `Error Code undefined: ${disconnect}`,
+    "stream error: stream closed before response.completed", "WebSocket stream closed before response.completed",
+    "OpenAI Responses stream ended before a terminal response event",
+    new Error(disconnect), { status: 200, message: disconnect },
+  ]) assert.equal(failureKind(error), "transient", String(error));
+
+  for (const error of [
+    "stream error: unable to authenticate",
+    "stream closed after response.completed",
+    `Error Code invalid_api_key: ${disconnect}`,
+    `Error Code insufficient_quota: ${disconnect}`,
+    `The configuration contains the text "${disconnect}"`,
+    { status: 401, message: disconnect }, "",
+  ]) assert.equal(failureKind(error), "error", String(error));
+  assert.equal(failureKind(Object.assign(new Error(disconnect), { name: "AbortError" })), "aborted");
+  assert.equal(failureKind(`context_length_exceeded: ${disconnect}`), "window");
+});
+
+test("the SDK carries stream termination as an error message without an HTTP status", async () => {
+  const { stream } = await import("@earendil-works/pi-ai/api/openai-responses");
+  const model = {
+    api: "openai-responses", id: "example", provider: "openai", baseUrl: "https://example.invalid/v1",
+    reasoning: false, input: ["text"], contextWindow: 128_000, maxTokens: 4096,
+  };
+  const context = { messages: [{ role: "user", content: "Make a note.", timestamp: 1 }] };
+  const cutoff = "stream disconnected before completion: stream closed before response.completed";
+  for (const [frame, expected] of [
+    [{ type: "error", message: cutoff }, `Error Code undefined: ${cutoff}`],
+    [{ type: "error", code: "stream_error", message: cutoff }, `Error Code stream_error: ${cutoff}`],
+    [undefined, "OpenAI Responses stream ended before a terminal response event"],
+  ]) {
+    let sends = 0;
+    const result = await stream(model, context, {
+      apiKey: "synthetic-test-credential",
+      maxRetries: 0,
+      fetch: async () => {
+        sends++;
+        return new Response(frame ? `data: ${JSON.stringify(frame)}\n\n` : "", {
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      },
+    }).result();
+    assert.equal(sends, 1);
+    assert.equal(result.stopReason, "error");
+    assert.equal(result.errorMessage, expected);
+    assert.equal(result.status, undefined);
+    assert.equal(failureKind(result.errorMessage), "transient");
+  }
 });

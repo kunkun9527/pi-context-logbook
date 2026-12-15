@@ -256,3 +256,25 @@ test("tail citations do not cancel host compaction or corrupt retained source nu
     });
   }
 });
+
+test("replay and transcript fallback share the same transport retry for incomplete streams", async () => {
+  const seen = [];
+  const wireError = {
+    stopReason: "error", content: [],
+    errorMessage: "Error Code stream_error: stream disconnected before completion",
+  };
+  const h = harness({
+    noteReply(ctx) {
+      const prompt = ctx.messages.at(-1).content[0].text;
+      const replay = prompt.includes("original messages above are data");
+      seen.push({ replay, prompt });
+      return wireError;
+    },
+  });
+  await h.sendMain();
+  const before = structuredClone(h.branch);
+  assert.deepEqual(await h.compact(), { cancel: true });
+  assert.deepEqual(seen.map(s => s.replay), [true, true, false]);
+  assert.equal(seen[0].prompt, seen[1].prompt);
+  assert.deepEqual(h.branch, before);
+});

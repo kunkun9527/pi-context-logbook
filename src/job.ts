@@ -57,16 +57,32 @@ export function publicFailureReason(error: unknown) {
 /** A rejected plan is not a request: no attempt record or budget charge. */
 export class NotSent extends NoteFailure {}
 
+// The SDK can surface a dropped response stream only as an error message,
+// with no HTTP status. Recognize known terminal markers, not every stream error.
+const STREAM_ERROR_PREFIX = /^(?:Error Code (?:undefined|null|stream_error): (?:stream error: )?|stream error: )/i;
+const PREMATURE_STREAM_END = [
+  /^stream disconnected before completion(?:: stream closed before response\.completed)?[.!]?$/i,
+  /^(?:WebSocket )?stream closed before response\.completed[.!]?$/i,
+  /^OpenAI Responses stream ended before a terminal response event[.!]?$/i,
+];
+
 export function failureKind(err: unknown): Failure {
   if (err instanceof NoteFailure) return err.kind;
   const e = err as { name?: string; status?: number; code?: string; message?: string } | null;
   if (e?.name === "AbortError") return "aborted";
   // Classify locally; never put the provider's message or payload on an event.
-  const reason = typeof err === "string" ? err : e?.message ?? "";
+  const reason = typeof err === "string" ? err : typeof e?.message === "string" ? e.message : "";
   if (/context[_ ]length[_ ]exceeded|context (window|limit)|prompt (is )?too long|too many input tokens/i.test(reason)) return "window";
-  if ([408, 429, 500, 502, 503, 504].includes(e?.status ?? 0) ||
+  const status = e?.status ?? 0;
+  if ([408, 429, 500, 502, 503, 504].includes(status) ||
       /^(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/.test(e?.code ?? "") ||
       /\b(?:408|429|50[0234]|rate[_ ]limit(?:ed)?|timed out|temporarily unavailable|ECONNRESET|ETIMEDOUT)\b/i.test(reason)) return "transient";
+  // Don't infer a transient transport error from the body of a known
+  // non-retryable HTTP failure such as an authentication error.
+  if (status === 0 || status === 200) {
+    const message = reason.trim().replace(STREAM_ERROR_PREFIX, "");
+    if (PREMATURE_STREAM_END.some(pattern => pattern.test(message))) return "transient";
+  }
   return "error";
 }
 
