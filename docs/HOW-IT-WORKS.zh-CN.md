@@ -146,8 +146,9 @@ Claude 的 thinking 带签名，不能改写，只能整段保留或整段丢弃
 ## 和 Pi 自带压缩的关系
 
 - 本扩展建立在 Pi 自带的压缩（`session_before_compact` + `ctx.compact()`）之上，只替换三件事：摘要怎么写、怎么排布、旧 thinking 怎么处理。
-- 不需要改任何 Pi 设置，所以关掉本扩展后 Pi 完全恢复原样。
-- Pi 自己的 `compaction.keepRecentTokens`（默认 20K）只起门槛作用：调用本扩展之前，Pi 用它检查有没有可压缩的历史，没有就报 "Nothing to compact"。默认 200K 触发时，上次压缩以来的历史远超 20K，所以自动压缩能通过；刚压缩完立刻 `/compact` 会被拒绝，直到新增满 20K 历史。实际保留多少由本扩展的 `keepRecentTokens` 决定。运行中的压缩不经过这项检查。调低 Pi 的这个值可以去掉门槛，但也会改变本扩展关闭时 Pi 自己的压缩。
+- 扩展不会修改 Pi 的设置。你自己设置的值在关闭扩展后仍会生效。
+- 在 Pi 主导的部分压缩路径中，Pi 会先检查是否有较旧的历史可压缩，通过后才调用本扩展。检查用的是 Pi 自己的 `compaction.keepRecentTokens`，不是本扩展的设置。默认值因 Pi 版本而异：有的固定用 20,000，有的取 20,000 和模型上下文窗口 5% 中的较大值（1M 窗口对应 50,000）。Pi 按约每 4 个字符折算 1 个 token 来估计历史长度，而不是用服务端的实际 token 数；中文或工具调用较多时可能明显低估。因此，即使界面显示的上下文用量高得多，手动执行 `/compact` 也可能提示 `Nothing to compact (session too small)`。这时 Pi 还没有调用本扩展。本扩展自行发起的运行中压缩不经过这项检查。
+- 若希望更早放行，可以在 Pi 的设置文件（`~/.pi/agent/settings.json`）中调低 `compaction.keepRecentTokens`，例如把 `{"compaction":{"keepRecentTokens":10000}}` 合并进现有设置。若当前 Pi 支持按模型单独设置，也要检查优先级更高的 `compaction.modelOverrides`。本扩展实际保留多少原文仍由自己的 `keepRecentTokens` 决定；关闭扩展后，Pi 自带压缩也会因此保留更少的最近原文。
 - 它和 `billion-context-pi-lean` 互斥，每个会话只启用其中一个。
 
 ## 为什么是这些默认值
