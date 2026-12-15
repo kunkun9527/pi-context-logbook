@@ -147,7 +147,8 @@ export function renderWithin(entries: SessionEntry[], seq: Map<string, number>, 
     if (estimateTextTokens(text) <= maxTokens) return { text, shortened: caps === base ? [] : shortenedAt(entries, seq, caps, base) };
   }
   // Still too long: keep the newest part, which matters most for continuity.
-  // Walk the minimum-cap render in order to identify exactly which sources\n  // were shortened by the caps or cut by the final suffix selection.
+  // Walk the minimum-cap render in order to identify exactly which sources
+  // were shortened by the caps or cut by the final suffix selection.
   // Keep the same token estimator as the fit check, including the marker.
   // A fixed two-characters-per-token cut can be nearly 2x too big for CJK.
   const marker = "…[earlier content too long, omitted; recall can fetch it]…\n";

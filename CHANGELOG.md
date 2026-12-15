@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-15
 
-- Verify the transformed provider request prefix (`messages` / `input` / `contents`, ignoring independent output token caps) and `images.blockImages` policy before sending a cached replay; reject opaque bodies, `previous_response_id` continuations, and mid-session prefix drift before dispatch without charging a model attempt.
+- Verify the transformed provider request prefix (`messages` / `input` / `contents`, ignoring independent output token caps and cache breakpoint markers, which Anthropic-style adapters move to the new last message) and `images.blockImages` policy before sending a cached replay; reject opaque bodies, `previous_response_id` continuations, and mid-session prefix drift before dispatch without charging a model attempt.
 - Disclose exact clipped or omitted preserved-tail message ranges in the task card (`[Source coverage: ...]`), label split-turn in-progress user requests with their source message number and `(full text)` / `(excerpt)`, and attribute suffix-cut truncation only to entries actually shortened or dropped.
 - Extend `LogbookHooks` with optional `onAttemptStart`, `observeUsage`, `requestKey`, and the `sdkUsage` argument on `onAttempt`; keep observed cache/usage rollups separate from SDK-normalized Pi compatibility usage (`BudgetDetails.usageSource = "sdk_normalized"`).
 

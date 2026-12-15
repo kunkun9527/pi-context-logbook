@@ -93,7 +93,7 @@ Defaults (trigger 200K, summary model `claude-haiku-5-5`), no `context-budget.js
 
 ## 7. Notes reuse the main request's cache (claude-haiku-5-5, thinking low, 2026-12-12)
 
-Pi 1.9.0 (Pi-Bolt 1.4.1 build), Claude through the same local proxy. Summary model `main`, so the note request replays the latest main request and appends the new messages and the note instruction. Config scaled down as in section 3: `triggerTokens` 30K, `hardTokens` 45K, `keepRecentTokens` 8K, `segmentTokens` 1.5K, `cardTokens` 800.
+Pi 1.9.0, Claude through the same local proxy. Summary model `main`, so the note request replays the latest main request and appends the new messages and the note instruction. Config scaled down as in section 3: `triggerTokens` 30K, `hardTokens` 45K, `keepRecentTokens` 8K, `segmentTokens` 1.5K, `cardTokens` 800.
 
 **Method**: one print-mode prompt reads 8 log files in full, one per step (about 28K tokens each in the provider's count), finds the single ERROR line in each, then prints a table.
 

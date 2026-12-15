@@ -29,10 +29,11 @@ Notes:
 - Do not enable it together with `billion-context-pi-lean`: both take over compaction.
 - It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
 
-## What’s new in 0.3.0
+## What’s new in 0.4.0
 
-- Compaction retries and fallbacks share one budget: up to 8 attempts and 3 minutes per job by default. Notes requests respect the model’s output limit.
-- Host integrations can track every attempt, including retries. See [budgets and host accounting](docs/HOW-IT-WORKS.md#budgets-and-host-accounting).
+- Before a note reuses the main request, Logbook checks that the request about to be sent still starts exactly like the main request. If it does not, the note falls back to the standalone transcript before anything is sent.
+- When the kept recent messages had to be shortened to fit, the task card says which ones, so the model knows to `recall` them before relying on exact details.
+- Host integrations get optional hooks for correlating attempts and recording provider-reported usage. See [budgets and host accounting](docs/HOW-IT-WORKS.md#budgets-and-host-accounting).
 
 ## How it works
 

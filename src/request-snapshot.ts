@@ -45,6 +45,23 @@ function shape(model: Model<Api>, context: Context, o: ModelsSimpleStreamOptions
     o.transport, o.maxTokens])).digest("base64");
 }
 
+/** Cache breakpoints are not prompt content. Anthropic-style adapters mark the
+ * last message, which is no longer last once a note request appends to it, and
+ * turn a string `content` into one text block to carry the marker. Neither
+ * changes the cached prefix, so neither may count as drift. */
+function withoutCacheMarkers(value: unknown, key?: string): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map(v => withoutCacheMarkers(v));
+    const only = items.length === 1 ? items[0] as Record<string, unknown> | undefined : undefined;
+    if (key === "content" && only && Object.getPrototypeOf(only) === Object.prototype && only.type === "text" &&
+        typeof only.text === "string" && Object.keys(only).length === 2) return only.text;
+    return items;
+  }
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.entries(value).filter(([k]) => k !== "cache_control")
+    .map(([k, v]) => [k, withoutCacheMarkers(v, k)]));
+}
+
 /** Provider bodies use one of these ordered conversation arrays. Compare all
  * non-transport fields and only the old conversation prefix, not the note's
  * appended transcript/instruction. Ambiguous or opaque bodies cannot replay. */
@@ -66,7 +83,7 @@ function effectiveShape(payload: unknown, prefix?: number) {
     const { maxOutputTokens: _, ...generationConfig } = stable.generationConfig as Record<string, unknown>;
     stable.generationConfig = generationConfig;
   }
-  return { size: messages.length, hash: createHash("sha256").update(JSON.stringify(stable)).digest("base64") };
+  return { size: messages.length, hash: createHash("sha256").update(JSON.stringify(withoutCacheMarkers(stable))).digest("base64") };
 }
 
 export function captureRequests(live?: () => unknown, imagePolicy?: () => unknown) {

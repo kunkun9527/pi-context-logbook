@@ -279,3 +279,41 @@ test("observeUsage, onAttemptStart and sdkUsage separate observed cache metrics 
   assert.equal(unknownJob.attempts[0].presence.usage, false);
   assert.equal(unknownJob.sdkAttempts[0].usage.input, 100);
 });
+
+test("a real Anthropic replay body matches its receipt despite the moved cache breakpoint, and real drift still fails", async () => {
+  const { streamSimple } = await import("@earendil-works/pi-ai/api/anthropic-messages");
+  const anthropic = { provider: "anthropic", id: "claude-test", name: "claude-test", baseUrl: "http://127.0.0.1:9", api: "anthropic-messages",
+    reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 16_000 };
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const user = { role: "user", timestamp: 1, content: "history question" };
+  const branch = [{ type: "message", id: "a", timestamp: new Date(1).toISOString(), message: user }];
+  // Capture the provider body, then abort before anything goes on the wire.
+  const body = async (context, run = streamSimple) => {
+    const ctrl = new AbortController();
+    let seen;
+    await run(anthropic, { systemPrompt: "sys", ...context },
+      { apiKey: "x", sessionId: "s", cacheRetention: "short", maxRetries: 0, signal: ctrl.signal,
+        onPayload: (p) => { seen = p; ctrl.abort(); return p; } }).result();
+    return seen;
+  };
+  const runtime = { streamSimple };
+  const ctx = { model: anthropic, getSystemPrompt: () => "sys",
+    modelRegistry: { runtime, streamSimple: (...a) => runtime.streamSimple(...a) },
+    sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
+  const tracker = captureRequests(() => []);
+  tracker.start(ctx);
+  try {
+    tracker.mark(ctx);
+    const main = await body({ messages: [user] }, (...a) => runtime.streamSimple(...a));
+    assert.ok(main.messages.at(-1).content[0].cache_control, "the adapter marks the main request's last message");
+    const snapshot = tracker.latest();
+    assert.ok(snapshot?.matchesPayload);
+    const reply = { role: "assistant", content: [{ type: "text", text: "answer" }], api: anthropic.api, provider: anthropic.provider,
+      model: anthropic.id, usage, stopReason: "stop", timestamp: 2 };
+    const note = { role: "user", timestamp: 3, content: "note instruction" };
+    assert.equal(snapshot.matchesPayload(await body({ messages: [user, reply, note] })), true);
+    assert.equal(snapshot.matchesPayload(await body({ messages: [{ ...user, content: "edited question" }, reply, note] })), false);
+  } finally {
+    tracker.close();
+  }
+});
