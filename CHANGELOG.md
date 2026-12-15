@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Recover independently sourced notes when the summary model also lists messages that Pi will keep verbatim. Mixed items get the existing correction when available; unresolved omissions are marked for `recall`. Citation numbers and retry budgets do not change.
+- Show a safe failure category in compaction notices without exposing model output or raw errors.
+- Clarify Pi's version-dependent history threshold for manual compaction and the tradeoff of lowering it.
+
 ## [0.4.0] - 2026-12-15
 
 - Verify the transformed provider request prefix (`messages` / `input` / `contents`, ignoring independent output token caps and cache breakpoint markers, which Anthropic-style adapters move to the new last message) and `images.blockImages` policy before sending a cached replay; reject opaque bodies, `previous_response_id` continuations, and mid-session prefix drift before dispatch without charging a model attempt.

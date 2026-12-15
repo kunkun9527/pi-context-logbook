@@ -55,6 +55,8 @@ Between two compactions the prefix (system prompt, a fixed opening and the notes
 | `/ctx-settings` | Open the settings panel |
 | `/ctx-status` | Show the current notes, budget and settings |
 
+If `/compact` says `Command cancelled.`, check the Logbook notice. For example, `(format)` means invalid note sections or source numbers. `Nothing to compact (session too small)` is a separate check Pi can make **before** it calls Logbook. See [how the two settings differ](docs/HOW-IT-WORKS.md#relation-to-pis-own-compaction).
+
 ## Main settings
 
 Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-settings`.

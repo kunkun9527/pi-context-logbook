@@ -55,6 +55,8 @@ Pi 1.7 及以上，笔记模型与当前主模型相同时，写笔记也能复�
 | `/ctx-settings` | 打开设置面板 |
 | `/ctx-status` | 查看当前笔记、预算和设置 |
 
+如果 `/compact` 显示 `Command cancelled.`，请查看 Logbook 的通知。例如，`(format)` 表示笔记分区格式或来源编号不合规。`Nothing to compact (session too small)` 则是 Pi **在调用扩展前**就可能做出的判断。详见[两处设置的区别](docs/HOW-IT-WORKS.zh-CN.md#和-pi-自带压缩的关系)。
+
 ## 常用设置
 
 配置文件是 `~/.pi/agent/context-logbook.json`，一般用 `/ctx-settings` 修改。
