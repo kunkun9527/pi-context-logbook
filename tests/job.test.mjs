@@ -37,21 +37,47 @@ test("one correction, one recovery and bounded job-wide transport retries", () =
   }
   for (const transportRetries of [-1, 4, Infinity, "1"]) assert.equal(parseConfig({ transportRetries }).warnings.length, 1);
 });
-test("abort and deadline bound even noncooperative transports; no signal listener left", async () => {
+test("abort and deadline bound even noncooperative transports; no signal listener left", async t => {
   for (const abort of [true, false]) {
-    const ctrl = new AbortController();
-    const job = new NoteJob({ ...DEFAULT_CONFIG, jobTimeoutMs: 60 });
-    const pending = job.request("segment", "transcript", () => new Promise(() => {}), parse, ctrl.signal);
-    if (abort) ctrl.abort("secret");
-    const host = setTimeout(() => {}, 1000);
-    try { await assert.rejects(pending, abort ? /aborted/ : /deadline/); }
-    finally { clearTimeout(host); }
-    assert.equal(getEventListeners(ctrl.signal, "abort").length, 0);
-    assert.equal(job.attempts.length, 1);
-    assert.equal(job.attempts[0].usage, null);
-    await assert.rejects(job.request("segment", "replay", () => assert.fail("late send"), parse, ctrl.signal));
-    assert.equal(job.attempts.length, 1);
+    await t.test(abort ? "caller abort" : "job deadline", async t => {
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+      const ctrl = new AbortController();
+      const job = new NoteJob({ ...DEFAULT_CONFIG, jobTimeoutMs: 60 });
+      let requestSignal;
+      const pending = job.request("segment", "transcript", signal => {
+        requestSignal = signal;
+        return new Promise(() => {});
+      }, parse, ctrl.signal);
+      assert.ok(requestSignal, "start the physical request before advancing the deadline");
+      if (abort) {
+        ctrl.abort("secret");
+      } else {
+        t.mock.timers.tick(59);
+        assert.equal(requestSignal.aborted, false);
+        assert.equal(job.attempts.length, 0);
+        t.mock.timers.tick(1);
+        assert.equal(requestSignal.aborted, true);
+      }
+      await assert.rejects(pending, abort ? /aborted/ : /deadline/);
+      assert.equal(getEventListeners(ctrl.signal, "abort").length, 0);
+      assert.equal(getEventListeners(requestSignal, "abort").length, 0);
+      assert.equal(job.attempts.length, 1);
+      assert.equal(job.attempts[0].usage, null);
+      await assert.rejects(job.request("segment", "replay", () => assert.fail("late send"), parse, ctrl.signal));
+      assert.equal(job.attempts.length, 1);
+    });
   }
+});
+
+test("a deadline already reached before dispatch does not start or charge a request", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const job = new NoteJob({ ...DEFAULT_CONFIG, jobTimeoutMs: 60 });
+  const ctrl = new AbortController();
+  t.mock.timers.tick(60);
+  await assert.rejects(job.request("segment", "transcript",
+    () => assert.fail("deadline reached: do not send"), parse, ctrl.signal), { kind: "deadline" });
+  assert.equal(job.attempts.length, 0);
+  assert.equal(getEventListeners(ctrl.signal, "abort").length, 0);
 });
 
 test("compaction notifications accept only fixed failure categories", () => {
