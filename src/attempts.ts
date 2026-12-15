@@ -1,6 +1,7 @@
 // Each row describes one physical model request, including failed attempts.
 // Only SDK counters may cross this boundary; a response or exception never does.
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { isFormatIssue, type FormatIssue } from "./sections.ts";
 
 type Usage = AssistantMessage["usage"];
 const counters = ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "reasoning", "imageOutput", "cacheWrite1h"] as const;
@@ -20,6 +21,7 @@ export interface Attempt {
   attempt: number;
   outcome: "ok" | "error";
   error_kind: Failure | null;
+  format_issue?: FormatIssue;
   started_ms: number;
   ended_ms: number;
   usage: AttemptUsage | null;
@@ -52,6 +54,7 @@ export function makeAttempt(fields: Omit<Attempt, "usage" | "presence">, raw?: A
   });
   return Object.freeze({
     request_id, job_id, phase, transport, attempt, outcome, error_kind, started_ms, ended_ms,
+    ...(error_kind === "format" && isFormatIssue(fields.format_issue) ? { format_issue: fields.format_issue } : {}),
     usage: raw == null ? null : Object.freeze({ ...tokens.values, ...(cost && { cost }) }),
     presence: Object.freeze({
       ...tokens.present, usage: raw != null, hasCost: !!cost,
@@ -132,7 +135,14 @@ export function summarize(attempts: readonly Attempt[], sdkAttempts: readonly At
       if (!rows.length) continue;
       const share = cacheShare(rows);
       const rate = share.percent === undefined ? "unknown" : `${share.percent}%`;
-      parts.push(`${path} ${rate} (${share.known}/${rows.length} known)`);
+      // Show measured counts without treating a missing cacheWrite as a zero,
+      // or mixing SDK-normalized counters into the observed percentage.
+      const observed = sums(rows, ["input", "cacheRead", "output", "cacheWrite"] as const, (row, key) => row.usage?.[key]);
+      const evidence =
+        observed.cacheWrite === null && observed.input !== null && observed.cacheRead !== null && observed.output !== null
+          ? `; observed tokens: input ${observed.input}, cacheRead ${observed.cacheRead}, output ${observed.output}; cacheWrite not fully observed`
+          : "";
+      parts.push(`${path} ${rate} (${share.known}/${rows.length} known${evidence})`);
     }
     notesBreakdown = parts.join(", ");
   }

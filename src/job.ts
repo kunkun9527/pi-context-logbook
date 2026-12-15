@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { makeAttempt, type Attempt, type AttemptUsage, type Failure } from "./attempts.ts";
+import type { FormatIssue } from "./sections.ts";
 import type { BudgetConfig } from "./config.ts";
 
 export interface LogbookHooks {
@@ -97,24 +98,31 @@ export class NoteJob {
   private readonly observeUsage?: LogbookHooks["observeUsage"];
   private transient: number;
   private corrected = false;
+  private readonly minRetryRemainingMs: number;
   private recovered = false;
 
   constructor(cfg: BudgetConfig, hooks?: LogbookHooks) {
     this.deadline = Date.now() + cfg.jobTimeoutMs;
     this.limit = cfg.maxAttempts;
+    this.minRetryRemainingMs = cfg.minRetryRemainingMs ?? 0;
     this.transient = cfg.transportRetries;
     this.prepare = hooks?.onAttemptStart;
     this.observe = hooks?.onAttempt;
     this.observeUsage = hooks?.observeUsage;
   }
 
+  hasRetryTime(now = Date.now()): boolean {
+    const remaining = this.deadline - now;
+    return remaining > 0 && remaining >= this.minRetryRemainingMs;
+  }
+
   /** Called by a parser before request() charges the in-flight attempt. */
   canCorrectAfterCurrent(): boolean {
-    return !this.corrected && this.attempts.length + 1 < this.limit;
+    return !this.corrected && this.attempts.length + 1 < this.limit && this.hasRetryTime();
   }
 
   retry(kind: Failure, emergency: boolean): boolean {
-    if (this.attempts.length >= this.limit || Date.now() >= this.deadline) return false;
+    if (this.attempts.length >= this.limit || !this.hasRetryTime()) return false;
     if (kind === "format" && !this.corrected) return this.corrected = true;
     if (kind === "transient" && this.transient > 0) { this.transient--; return true; }
     if (emergency && !this.recovered && (kind === "length" || kind === "empty" || kind === "window")) return this.recovered = true;
@@ -122,11 +130,18 @@ export class NoteJob {
   }
 
   async request(phase: Attempt["phase"], transport: Attempt["transport"],
-    invoke: (signal: AbortSignal) => Promise<ModelCall>, parse: (text: string) => string[] | undefined, signal?: AbortSignal) {
+    invoke: (signal: AbortSignal) => Promise<ModelCall>,
+    parse: (text: string, reject: (issue: FormatIssue) => void) => string[] | undefined, signal?: AbortSignal) {
     if (signal?.aborted) throw new NoteFailure("aborted");
     const started_ms = Date.now();
     if (started_ms >= this.deadline) throw new NoteFailure("deadline");
     if (this.attempts.length >= this.limit) throw new NoteFailure("budget");
+    // Recheck at dispatch. Transcript packing can cross the floor after
+    // a fallback was chosen. Propagate the actual failure, not a new attempt.
+    const last = this.attempts.at(-1);
+    if (last?.phase === phase && last.error_kind && !this.hasRetryTime(started_ms)) {
+      throw new NoteFailure(last.error_kind);
+    }
     const request_id = randomUUID();
     const ctrl = new AbortController();
     const stop = () => ctrl.abort();
@@ -137,6 +152,7 @@ export class NoteJob {
     let res: ModelCall | undefined;
     let parts: string[] | undefined;
     let kind: Failure | null = null;
+    let formatIssue: FormatIssue | undefined;
     try {
       // Let a cooperative registry report final usage on abort; don't wait for
       // one which ignores the signal. In the latter case usage remains absent.
@@ -149,7 +165,7 @@ export class NoteJob {
       if (res.failure) kind = res.failure;
       else if (res.invalid) kind = "tool";
       else if (!res.text?.trim()) kind = "empty";
-      else if (!(parts = parse(res.text))) kind = "format";
+      else if (!(parts = parse(res.text, issue => { formatIssue = issue; }))) kind = "format";
     } catch (e) {
       if (e instanceof NotSent) throw e;
       kind = failureKind(e);
@@ -166,6 +182,7 @@ export class NoteJob {
     const identity: Omit<Attempt, "usage" | "presence"> = {
       job_id: this.id, request_id, phase, transport, attempt: this.attempts.length + 1,
       started_ms, ended_ms, outcome: kind ? "error" : "ok", error_kind: kind,
+      ...(kind === "format" && formatIssue ? { format_issue: formatIssue } : {}),
     };
     const sdk = res?.usage;
     const sdkRow = makeAttempt(identity, sdk);

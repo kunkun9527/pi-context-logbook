@@ -35,6 +35,8 @@ export interface BudgetConfig {
   /** Shared by every model invocation in a logical job, including fallback and catch-up. */
   maxAttempts: number;
   jobTimeoutMs: number;
+  /** Minimum time left to retry a failed dispatch; zero preserves compatibility. */
+  minRetryRemainingMs?: number;
   transportRetries: number;
   /** Summary model: "main" (the session's main model) or "provider/id". */
   model: string;
@@ -59,6 +61,7 @@ export const DEFAULT_CONFIG: Readonly<BudgetConfig> = Object.freeze({
   mergeTargetTokens: 6_000,
   maxAttempts: 8,
   jobTimeoutMs: 180_000,
+  minRetryRemainingMs: 0,
   transportRetries: 1,
   model: "main",
   thinking: "compaction",
@@ -69,6 +72,7 @@ export const DEFAULT_CONFIG: Readonly<BudgetConfig> = Object.freeze({
 export const NUMBER_RANGES: Readonly<Record<string, readonly [number, number]>> = Object.freeze({
   maxAttempts: [1, 64],
   jobTimeoutMs: [100, 1_800_000],
+  minRetryRemainingMs: [0, 1_800_000],
   transportRetries: [0, 3],
   triggerTokens: [20_000, 2_000_000],
   hardTokens: [20_000, 2_000_000],

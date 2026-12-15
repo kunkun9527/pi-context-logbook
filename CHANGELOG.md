@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Classify rejected note formats with a closed category enum (`format_issue`) and issue targeted retry instructions without logging model text or relaxing validation.
+- Add optional `minRetryRemainingMs` (default `0`) to skip retries and post-failure transcript fallbacks when insufficient time remains in the shared job deadline.
+- Add a 60-second monotonic cooldown after automatic mid-run foreground compaction failures so growing branches do not repeatedly wait out full deadlines; ready results, manual compaction, and native overflow remain unaffected.
+- Show complete observed `input`, `cacheRead`, and `output` totals per transport in `notesBreakdown` even when `cacheWrite` is missing, while keeping the strict observed cache rate separate.
+
 ## [0.4.1] - 2026-12-15
 
 - Recover independently sourced notes when the summary model also lists messages that Pi will keep verbatim. Mixed items get the existing correction when available; unresolved omissions are marked for `recall`. Citation numbers and retry budgets do not change.

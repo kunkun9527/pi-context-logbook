@@ -9,26 +9,38 @@ function validSources(text: string, upper: number): boolean {
   return true;
 }
 
+const issues = ["bounds", "opening", "closing", "empty", "nested", "segment-sources",
+  "card-sources", "trailing", "mixed-sources"] as const;
+export type FormatIssue = typeof issues[number];
+export function isFormatIssue(value: unknown): value is FormatIssue {
+  return typeof value === "string" && (issues as readonly string[]).includes(value);
+}
+
 /** Consume the entire response in order. Never fish the first plausible
  *  tag pair out of a quoted example, a nested tag or a second answer. */
-export function parseSections(text: string, tags: string[], from: number, to: number, cardTo = to): string[] | undefined {
-  if (![from, to, cardTo].every(Number.isSafeInteger) || from < 1 || from > to || to > cardTo) return;
+export function parseSections(text: string, tags: string[], from: number, to: number, cardTo = to,
+  onReject?: (issue: FormatIssue) => void): string[] | undefined {
+  const reject = (issue: FormatIssue): undefined => { onReject?.(issue); return undefined; };
+  if (![from, to, cardTo].every(Number.isSafeInteger) || from < 1 || from > to || to > cardTo) return reject("bounds");
   let rest = text.trim();
   const parts: string[] = [];
   for (const tag of tags) {
     // Keep accepting the historical optional numeric id, never use it as state.
     const open = /^<(segment(?:\s+id="[1-9]\d*")?|card)\s*>/.exec(rest);
-    if (!open || open[1]!.split(/\s/, 1)[0] !== tag) return;
+    if (!open || open[1]!.split(/\s/, 1)[0] !== tag) return reject("opening");
     const start = open[0];
     const close = "</" + tag + ">";
     const end = rest.indexOf(close, start.length);
-    if (end < 0) return;
+    if (end < 0) return reject("closing");
     const body = rest.slice(start.length, end).trim();
-    if (!body || /<\/?(?:segment|card)\b/i.test(body) || !validSources(body, tag === "card" ? cardTo : to)) return;
+    if (!body) return reject("empty");
+    if (/<\/?(?:segment|card)\b/i.test(body)) return reject("nested");
+    if (!validSources(body, tag === "card" ? cardTo : to)) return reject(tag === "card" ? "card-sources" : "segment-sources");
     parts.push(body);
     rest = rest.slice(end + close.length).trimStart();
   }
   if (!rest && parts.length) return parts;
+  return reject("trailing");
 }
 
 /** Narrow recovery for otherwise valid segment + card answers. The original

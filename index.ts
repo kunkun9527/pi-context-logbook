@@ -20,6 +20,7 @@ import { buildView } from "./src/view.ts";
 
 const TAG = "[context-logbook]";
 const STATUS_KEY = "context-logbook";
+const FOREGROUND_COOLDOWN_MS = 60_000;
 
 /** A computed compaction, not yet written to the session. */
 interface Ready {
@@ -59,7 +60,7 @@ function status(ctx: ExtensionContext, phase: "background" | "foreground" | "han
   }
 }
 
-export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
+export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: () => number = () => performance.now()) {
   let cfg: BudgetConfig = loadConfig().config;
   // The loop guard is part of this extension: it runs only while compaction is on.
   const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
@@ -244,6 +245,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
   let job: { ctrl: AbortController; promise: Promise<void> } | undefined;
   let ready: Ready | undefined;
   let retryAfter = 0;
+  let foregroundRetryAfter = -Infinity;
   // A submitted prompt is in Pi's preflight (input hooks, auth) until agent_start;
   // isIdle() is still true then, but ctx.compact() would race the starting run.
   let preparing = false;
@@ -259,6 +261,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     generation++;
     clearIdle();
     retryAfter = 0;
+    foregroundRetryAfter = -Infinity;
     lastAttempt = undefined;
     const old = foreground;
     foreground = undefined;
@@ -289,7 +292,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
   };
 
   const startBackground = (ctx: ExtensionContext, why: string) => {
-    if (foreground || job || ready || Date.now() < retryAfter) return;
+    if (foreground || job || ready || Date.now() < retryAfter || monotonicNow() < foregroundRetryAfter) return;
     const branch = ctx.sessionManager.getBranch();
     const plan = planCompaction(branch, cfg.keepRecentTokens);
     if (!plan) return;
@@ -396,6 +399,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
     const hard = Math.min(cfg.hardTokens, window > 0 ? Math.floor(window * 0.75) : Infinity);
     let r = takeReady(ctx);
     if (!r && tokens != null && tokens >= hard) {
+      // Distinct cuts can arrive each turn; exact-plan deduplication alone cannot
+      // bound repeated foreground failures. Native overflow and explicit manual
+      // compaction remain independent of this finite automatic cooldown.
+      if (monotonicNow() < foregroundRetryAfter) return;
       const ctrl = new AbortController();
       foreground = ctrl;
       const signal = ctx.signal ? AbortSignal.any([ctrl.signal, ctx.signal]) : ctrl.signal;
@@ -418,6 +425,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
       } catch (e) {
         if (!signal.aborted) {
           const reason = publicFailureReason(e);
+          if (e instanceof NoteFailure && !(e instanceof NotSent) && reason !== "aborted" && reason !== "stale") {
+            foregroundRetryAfter = monotonicNow() + FOREGROUND_COOLDOWN_MS;
+          }
           status(ctx, "foreground", reason, Date.now() - started);
           if (ctx.hasUI) ctx.ui.notify(`${TAG} mid-run compaction failed ${failureLabel(reason)}; the run continues`, "warning");
         }
@@ -433,6 +443,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks) {
       notifyDone(ctx, r);
       showStatus(ctx, r.out.details); // the entry is not on the branch yet, and no session_compact follows
       if (ctx.signal?.aborted || !valid(ctx, r.source)) return;
+      foregroundRetryAfter = -Infinity;
       return { entries: [...event.entries, compactionEntry(r)] };
     }
     if (tokens != null && tokens >= cfg.triggerTokens) startBackground(ctx, `mid-run ${k(tokens)} ≥ ${k(cfg.triggerTokens)}`);
