@@ -98,8 +98,14 @@ test("never salvage empty, unanchored, out-of-bounds or malformed answers", asyn
 test("merge, non-final chunks, and a repack without the tail cannot authorize tail repair", async () => {
   const merge = "<segment>#4 Good.\n#9 Not part of this merge.</segment>";
   const merging = fixture([answer("#4 Good."), merge, merge], { mergeAtTokens: 1 });
-  await assert.rejects(merging.run(), { kind: "format" });
-  assert.deepEqual(merging.job.attempts.map(a => a.phase), ["segment", "merge", "merge"]);
+  const deferred = await merging.run();
+  assert.equal(deferred.merged, false);
+  assert.equal(deferred.details.mergeDeferred, "format");
+  assert.equal(deferred.details.segments.length, 2);
+  assert.equal(deferred.details.segments[1].text, "#4 Good.");
+  assert.doesNotMatch(deferred.summary, /Not part of this merge/);
+  assert.deepEqual(merging.job.attempts.map(a => [a.phase, a.error_kind]),
+    [["segment", null], ["merge", "format"], ["merge", "format"]]);
 
   const chunk = answer("#4 Good.\n#9 Not part of this chunk.", "Card.");
   const split = fixture([chunk, chunk]);

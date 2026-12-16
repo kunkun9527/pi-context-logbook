@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { clampThinkingLevel, type Api, type Context, type Message, type Model, type ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import * as piSession from "@earendil-works/pi-coding-agent";
 import { convertToLlm, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { estimateTextTokens, isNumbered, renderEntry } from "./history.ts";
 
@@ -125,14 +126,11 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
             [k, typeof v === "function" ? v : structuredClone(v)])) as ModelsSimpleStreamOptions;
           const host = () => [candidate.ctx.getSystemPrompt?.(), candidate.ctx.thinkingLevel, live?.(), imagePolicy?.()];
           const branch = candidate.ctx.sessionManager.getBranch();
-          // An SDK without a current blockImages getter cannot qualify an old
-          // image-bearing prefix. Check original history too: a running image
-          // filter may have removed the evidence from the outbound context.
-          if (typeof imagePolicy?.() !== "boolean" &&
-              (context.messages.some(hasImage) || branch.some(e => {
-                const raw = e.type === "message" ? e.message : e.type === "custom_message" ? e : undefined;
-                return raw !== undefined && hasImage(raw as { content?: unknown });
-              }))) return stream.call(this, model, context, options);
+          // Outbound transforms may hide images from still-live raw entries.
+          // Ignore earlier history only if the SDK proves the compaction cut.
+          const policy = imagePolicy?.();
+          if ((policy !== false && context.messages.some(hasImage)) ||
+              (typeof policy !== "boolean" && rawImageInScope(branch))) return stream.call(this, model, context, options);
           const signature = shape(model, context, options, host());
           snapshot = {
             isCurrent: () => {
@@ -195,6 +193,35 @@ function hasImage(message: { content?: unknown }): boolean {
   return Array.isArray(message.content) && message.content.some(p => p?.type === "image");
 }
 
+/** Restrict the raw image check only to a proven SDK projection. */
+function rawImageInScope(branch: SessionEntry[]): boolean {
+  const image = (e: SessionEntry) => {
+    const raw = e.type === "message" ? e.message : e.type === "custom_message" ? e :
+      e.type === "context_edit" ? e.replacement : undefined;
+    return raw != null && hasImage(raw as { content?: unknown });
+  };
+  let cut = branch.length - 1;
+  while (cut >= 0 && branch[cut]!.type !== "compaction") cut--;
+  const checkpoint = branch[cut];
+  const getEntries = (piSession as { buildContextEntries?: (entries: SessionEntry[], leafId?: string) => SessionEntry[] }).buildContextEntries;
+  if (checkpoint?.type !== "compaction" || typeof getEntries !== "function") return branch.some(image);
+  const ids = new Set<string>();
+  for (const [i, entry] of branch.entries()) {
+    if (!entry.id || ids.has(entry.id) || entry.parentId !== (branch[i - 1]?.id ?? null)) return branch.some(image);
+    ids.add(entry.id);
+  }
+  const first = branch.findIndex(e => e.id === checkpoint.firstKeptEntryId);
+  if (first < 0 || first >= cut) return branch.some(image);
+  // Scan the SDK's raw context entries, before context_edit or provider transforms.
+  // Cross-check all retained sources; if a future SDK changes projection, fail closed.
+  const expected = [checkpoint, ...branch.slice(first, cut).filter(e => !(e.type === "message" && e.message.role === "system")), ...branch.slice(cut + 1)];
+  try {
+    const projected = getEntries(branch, branch.at(-1)?.id);
+    if (projected.length === expected.length && projected.every((e, i) => e === expected[i])) return projected.some(image);
+  } catch { /* Unknown SDK projection. */ }
+  return branch.some(image);
+}
+
 function entryMessage(entry: SessionEntry): Message | undefined {
   let message: AgentMessage;
   if (entry.type === "message") message = entry.message;
@@ -221,7 +248,7 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
       prefix.length > branch.length || !prefix.every((hash, i) => hash === entryHash(branch[i]!))) return;
   const appended = branch.slice(prefix.length);
   if (appended.some((e) => e.type === "compaction" || e.type === "branch_summary" ||
-      e.type === "model_change" || e.type === "thinking_level_change" ||
+      e.type === "model_change" || e.type === "thinking_level_change" || e.type === "context_edit" ||
       (e.type === "message" && e.message.role === "system"))) return;
   const suffix = appended.flatMap((e) => entryMessage(e) ?? []);
   // The SDK applies the user's blockImages policy after convertToLlm. Do not

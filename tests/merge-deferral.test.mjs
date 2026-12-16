@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+
+const modules = {
+  "@earendil-works/pi-ai": "export const clampThinkingLevel = (_, level) => level;",
+  "@earendil-works/pi-coding-agent": "export const convertToLlm = xs => xs, getLatestCompactionEntry = () => undefined, findCutPoint = () => null, findTurnStartIndex = () => -1, estimateTokens = () => 0;",
+};
+const hook = registerHooks({ resolve(name, ctx, next) {
+  if (Object.hasOwn(modules, name)) return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(modules[name]) };
+  return next(name, ctx);
+} });
+const { runCompaction } = await import("../src/compact.ts");
+const { NoteFailure, NoteJob } = await import("../src/job.ts");
+hook.deregister();
+
+const cfg = { segmentTokens: 1280, cardTokens: 1000, maxAttempts: 8, jobTimeoutMs: 180000, minRetryRemainingMs: 60000, transportRetries: 0, mergeAtTokens: 100, mergeTargetTokens: 100 };
+const prior = { id: 1, from: 1, to: 1, text: "#1 " + "previous ".repeat(500) };
+const entry = { type: "message", id: "2", timestamp: new Date(2).toISOString(), message: { role: "user", content: "new request", timestamp: 2 } };
+const plan = { prev: { segments: [prior], nextId: 2, card: "old" }, entries: [entry], kept: [], seq: new Map([["2", 2]]), from: 2, to: 2, splitTurn: false, cutoff: 999 };
+const segment = { text: "<segment>#2 new note</segment><card>new card</card>" };
+const merged = { text: "<segment>#1–#2 " + "merged ".repeat(500) + "</segment>" };
+
+for (const scenario of ["floor", "budget", "deadline", "malformed", "second-fails", "external-abort", "stale"]) {
+  test("optional merge: " + scenario, async t => {
+    let now = 1000;
+    t.mock.method(Date, "now", () => now);
+    const ctrl = new AbortController();
+    const conf = { ...cfg, maxAttempts: scenario === "budget" ? 1 : 8 };
+    const job = new NoteJob(conf);
+    let calls = 0;
+    const run = runCompaction(plan, conf, async () => {
+      calls++;
+      if (calls === 1) {
+        if (scenario === "floor") now = job.deadline - 59999;
+        return segment;
+      }
+      if (scenario === "deadline") now = job.deadline;
+      if (scenario === "stale") throw new NoteFailure("stale");
+      if (scenario === "external-abort") ctrl.abort();
+      if (scenario === "second-fails" && calls === 2) return merged;
+      return { text: "<segment>#999 outside</segment>" };
+    }, 100000, ctrl.signal, undefined, job);
+    if (scenario === "external-abort" || scenario === "stale") {
+      await assert.rejects(run, { kind: scenario === "stale" ? "stale" : "aborted" });
+      return;
+    }
+    const out = await run;
+    assert.equal(out.details.card, "new card");
+    assert.equal(job.attempts.length, calls);
+    assert.equal(out.details.mergeDeferred, ({ floor: "deadline", budget: "budget", deadline: "deadline" })[scenario] ?? "format");
+    if (scenario === "second-fails") {
+      assert.equal(out.merged, true);
+      assert.equal(out.details.segments.length, 1);
+      assert.match(out.details.segments[0].text, /merged/);
+    } else {
+      assert.equal(out.merged, false);
+      assert.deepEqual(out.details.segments.map(s => s.text), [prior.text, "#2 new note"]);
+    }
+    if (scenario === "floor" || scenario === "budget") assert.equal(calls, 1);
+    else assert.equal(job.attempts.at(-1).phase, "merge");
+  });
+}
+
+test("ordinary merge shares the deadline and keeps segment and merge ledger rows", async t => {
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
+  const job = new NoteJob(cfg);
+  let calls = 0;
+  const out = await runCompaction(plan, cfg, async () => {
+    if (++calls === 1) { now += 81000; return segment; }
+    now += 90000;
+    return { text: "<segment>#1–#2 merged valid notes</segment>" };
+  }, 100000, undefined, undefined, job);
+  assert.equal(out.merged, true);
+  assert.equal(out.details.mergeDeferred, undefined);
+  assert.equal(out.details.segments.length, 1);
+  assert.deepEqual(job.attempts.map(a => [a.phase, a.outcome, a.ended_ms - a.started_ms]), [
+    ["segment", "ok", 81000], ["merge", "ok", 90000],
+  ]);
+});

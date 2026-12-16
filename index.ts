@@ -206,7 +206,11 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   /** One more round over the messages added after `r`'s cut while it was computed,
    *  if they outgrew keepRecentTokens + carryTokens; keeps the verbatim tail small. */
   const catchUp = async (ctx: ExtensionContext, branch: SessionEntry[], r: Ready, signal?: AbortSignal): Promise<Ready> => {
-    if (r.rounds > 1 || tokensFrom(branch, r.plan.firstKeptEntryId) <= cfg.keepRecentTokens + cfg.carryTokens) return r;
+    // Catch-up is optional; do not discard a valid cut just because an
+    // optional merge used the remaining time or attempts. The caller still
+    // validates the cut and keeps every newer original message visible.
+    if (r.budget.attempts.length >= r.budget.limit || !r.budget.hasRetryTime() ||
+        r.rounds > 1 || tokensFrom(branch, r.plan.firstKeptEntryId) <= cfg.keepRecentTokens + cfg.carryTokens) return r;
     const plan = planCompaction(branch, cfg.keepRecentTokens, { firstKeptEntryId: r.plan.firstKeptEntryId, details: r.out.details });
     if (!plan) return r;
     const source = sourceOf(ctx, branch);
@@ -236,7 +240,8 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     const how = r.background ? ` in the background${r.rounds > 1 ? ` (+${r.rounds - 1} catch-up round)` : ""}` : "";
     const hint = d.segments.some(s => s.to >= r.from && s.mixedOmission)
       ? "; a mixed-source item was omitted, use recall to check the original messages" : "";
-    ctx.ui.notify(`${TAG} compacted #${r.from}–#${r.plan.to}: notes ${d.segments.length} seg ~${segTokens} tokens, card ~${estimateTextTokens(d.card)}${r.out.merged ? " (merged)" : ""}, took ${Math.round(r.ms / 1000)}s${how}; ${notesLabel(d)}${hint}`, "info");
+    const deferred = d.mergeDeferred ? "; note consolidation deferred (" + d.mergeDeferred + ")" : "";
+    ctx.ui.notify(`${TAG} compacted #${r.from}–#${r.plan.to}: notes ${d.segments.length} seg ~${segTokens} tokens, card ~${estimateTextTokens(d.card)}${r.out.merged ? " (merged)" : ""}, took ${Math.round(r.ms / 1000)}s${how}; ${notesLabel(d)}${hint}${deferred}`, "info");
   };
 
   // Background compaction: started once usage reaches the trigger, never blocks;

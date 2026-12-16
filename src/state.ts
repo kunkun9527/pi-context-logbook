@@ -19,6 +19,8 @@ export interface Segment {
   shortened?: number[];
 }
 
+export const MERGE_DEFERRED_REASONS = ["budget", "deadline", "length", "error", "empty", "format", "tool", "transient", "window"] as const;
+
 export interface BudgetDetails {
   kind: typeof DETAILS_KIND;
   v: 1;
@@ -32,6 +34,7 @@ export interface BudgetDetails {
   notesCacheRead?: number;
   usageSource?: "sdk_normalized";
   notesBreakdown?: string;
+  mergeDeferred?: typeof MERGE_DEFERRED_REASONS[number];
 }
 
 export function isBudgetDetails(d: unknown): d is BudgetDetails {
@@ -42,7 +45,8 @@ export function isBudgetDetails(d: unknown): d is BudgetDetails {
       (x.notesPath !== undefined && !["main-cache", "transcript", "transcript-fallback", "mixed"].includes(x.notesPath)) ||
       (x.usageSource !== undefined && x.usageSource !== "sdk_normalized") ||
       (x.notesCacheRead !== undefined && (!Number.isFinite(x.notesCacheRead) || x.notesCacheRead < 0 || x.notesCacheRead > 100)) ||
-      (x.notesBreakdown !== undefined && typeof x.notesBreakdown !== "string")) return false;
+      (x.notesBreakdown !== undefined && typeof x.notesBreakdown !== "string") ||
+      (x.mergeDeferred !== undefined && !MERGE_DEFERRED_REASONS.includes(x.mergeDeferred))) return false;
   // A merge can give the first segment an id > 1. All later segments and
   // source ranges are appended in order; shortened is a subset of that range.
   let prev: Segment | undefined;
