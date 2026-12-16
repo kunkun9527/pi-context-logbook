@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## [0.4.2] - 2026-12-16
 
+- Keep validated compaction notes when optional segment consolidation (`merge`) or catch-up runs out of shared job time/attempts or returns invalid output, marking `mergeDeferred` instead of discarding the verified segment and card; external cancellation and stale-source guards still abort the job.
+- Scope historical image checks for cached replay to entries still within an SDK-proven active context projection (`buildContextEntries`), and reject replay across newly appended `context_edit` entries, so compacted-out images no longer permanently disable main-request cache reuse while ambiguous scopes stay fail-closed.
+- Clarify replay source-map and citation prompts to distinguish new segment ranges from card-only preserved tail entries and ordinary numbers, without relaxing strict citation validation.
 - Classify rejected note formats with a closed category enum (`format_issue`) and issue targeted retry instructions without logging model text or relaxing validation.
 - Add optional `minRetryRemainingMs` (default `0`) to skip retries and post-failure transcript fallbacks when insufficient time remains in the shared job deadline.
 - Add a 60-second monotonic cooldown after automatic mid-run foreground compaction failures so growing branches do not repeatedly wait out full deadlines; ready results, manual compaction, and native overflow remain unaffected.

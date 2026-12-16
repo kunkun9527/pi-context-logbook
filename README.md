@@ -29,12 +29,11 @@ Notes:
 - Do not enable it together with `billion-context-pi-lean`: both take over compaction.
 - It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
 
-## What’s new in 0.4.1
+## What’s new in 0.4.2
 
-- Compaction no longer fails when the summary model also writes notes for the recent messages that stay verbatim: those items are dropped. An item that straddles the boundary gets one correction; if it still cannot be kept, the notice says so and the model is pointed to `recall`.
-- A response stream that closes early is retried within the existing retry budget.
-- A failed compaction notice names the reason, such as `(format)`, without showing model output.
-- The docs explain Pi's own check before manual `/compact` (`Nothing to compact (session too small)`), which can require far more history than 20K on large-window models.
+- Optional note consolidation (`merge`) and catch-up no longer throw away already-validated notes when they hit the shared job deadline, attempt budget, or return invalid output; consolidation is deferred to a later compaction instead.
+- Main-request cache reuse recovers after old images leave the active context under an SDK-proven compaction cut, while active images, unknown policies, and appended context edits remain fail-closed.
+- Automatic foreground compaction failures cool down for 60 seconds across growing branches, optional `minRetryRemainingMs` avoids starting hopeless late retries, rejected formats carry safe diagnostic categories, and `notesBreakdown` shows complete observed token totals even when `cacheWrite` is absent.
 
 ## How it works
 
