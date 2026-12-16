@@ -2,6 +2,8 @@
 // /tree, fork and resume get the right state for their branch for free.
 import { getLatestCompactionEntry, type CompactionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { formatRanges } from "./history.ts";
+import { REPLAY_REJECT_REASONS, type ReplayRejectReason } from "./request-snapshot.ts";
+export { REPLAY_REJECT_REASONS, type ReplayRejectReason } from "./request-snapshot.ts";
 
 // The pre-rename package name, kept on purpose: existing sessions store it.
 export const DETAILS_KIND = "pi-context-budget";
@@ -35,6 +37,7 @@ export interface BudgetDetails {
   usageSource?: "sdk_normalized";
   notesBreakdown?: string;
   mergeDeferred?: typeof MERGE_DEFERRED_REASONS[number];
+  replayReject?: ReplayRejectReason;
 }
 
 export function isBudgetDetails(d: unknown): d is BudgetDetails {
@@ -46,7 +49,8 @@ export function isBudgetDetails(d: unknown): d is BudgetDetails {
       (x.usageSource !== undefined && x.usageSource !== "sdk_normalized") ||
       (x.notesCacheRead !== undefined && (!Number.isFinite(x.notesCacheRead) || x.notesCacheRead < 0 || x.notesCacheRead > 100)) ||
       (x.notesBreakdown !== undefined && typeof x.notesBreakdown !== "string") ||
-      (x.mergeDeferred !== undefined && !MERGE_DEFERRED_REASONS.includes(x.mergeDeferred))) return false;
+      (x.mergeDeferred !== undefined && !MERGE_DEFERRED_REASONS.includes(x.mergeDeferred)) ||
+      (x.replayReject !== undefined && !REPLAY_REJECT_REASONS.includes(x.replayReject))) return false;
   // A merge can give the first segment an id > 1. All later segments and
   // source ranges are appended in order; shortened is a subset of that range.
   let prev: Segment | undefined;

@@ -14,7 +14,8 @@ import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
 import { clearRecall, fetchRange, search } from "./src/recall.ts";
 import { registerLoopGuard } from "./src/loop-guard.ts";
-import { latestState, type BudgetDetails } from "./src/state.ts";
+import { latestState, type BudgetDetails, type ReplayRejectReason } from "./src/state.ts";
+export { CAPTURE_REJECT_REASONS, REPLAY_REJECT_REASONS, type CaptureRejectReason, type ReplayRejectReason } from "./src/request-snapshot.ts";
 import { captureRequests } from "./src/request-snapshot.ts";
 import { buildView } from "./src/view.ts";
 
@@ -54,9 +55,9 @@ function failureLabel(reason: ReturnType<typeof publicFailureReason>): string {
 }
 
 function status(ctx: ExtensionContext, phase: "background" | "foreground" | "handoff",
-  reason: "done" | "host" | ReturnType<typeof publicFailureReason>, ms: number, rounds = 0) {
+  reason: "done" | "host" | ReturnType<typeof publicFailureReason>, ms: number, rounds = 0, replayReject?: ReplayRejectReason) {
   if (!ctx.hasUI && process.env.PI_CONTEXT_LOGBOOK_STATUS === "1") {
-    console.error(TAG, JSON.stringify({ phase, reason, ms, rounds }));
+    console.error(TAG, JSON.stringify({ phase, reason, ms, rounds, ...(replayReject && { replayReject }) }));
   }
 }
 
@@ -178,11 +179,20 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
           max, sig);
       };
       send.sourceMap = base.sourceMap;
+      Object.defineProperty(send, "replayReject", { get: () => base.replayReject });
       return send;
     };
-    const replay = replayCaller(ctx, model, branch, requests.latest(), overflow)?.(plan);
+    let replayReject: ReplayRejectReason | undefined;
+    const replay = replayCaller(ctx, model, branch, requests.latest(), overflow, {
+      captureReason: requests.rejectReason(),
+      onReject: (reason, stage) => {
+        replayReject = reason;
+        try { hooks?.onReplayReject?.(reason, stage); } catch { /* observer isolation */ }
+      },
+    })?.(plan);
     // The transcript is rendered to fit this budget (long tool outputs shortened first).
     return { call: withInstructions(registryCaller(ctx, model, cfg.model)), reuse: replay && withInstructions(replay),
+      replayReject,
       inputBudget: Math.min(400_000, Math.floor((model.contextWindow || 128_000) * 0.6)) };
   };
 
@@ -195,11 +205,11 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
     if (!customInstructions && key === lastAttempt) throw new NoteSetupFailure("unchanged-cut");
-    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, source, overflow, customInstructions);
+    const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source, overflow, customInstructions);
     lastAttempt = key;
     const started = Date.now();
     const budget = new NoteJob(cfg, hooks);
-    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, budget, "segment", urgent);
+    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, budget, "segment", urgent, replayReject);
     return { source, budget, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: false };
   };
 
@@ -216,9 +226,12 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     const source = sourceOf(ctx, branch);
     lastAttempt = keyOf(source, plan);
     const started = Date.now();
-    const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, source);
-    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, r.budget, "catchup");
+    const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source);
+    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, r.budget, "catchup", false, replayReject);
     if (r.out.details.notesPath !== out.details.notesPath) out.details.notesPath = "mixed";
+    if (!out.details.replayReject && r.out.details.replayReject && out.details.notesPath !== "main-cache") {
+      out.details.replayReject = r.out.details.replayReject;
+    }
     return {
       ...r,
       source,
@@ -229,13 +242,16 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     };
   };
 
-  const notesLabel = (d: BudgetDetails) => (d.notesBreakdown
-    ? `${d.notesPath ?? "unknown path"} · known-input cache read ${d.notesCacheRead === undefined ? "unknown" : d.notesCacheRead + "%"} · ${d.notesBreakdown}`
-    : `${d.notesPath ?? "unknown path"} · cache read ${d.notesCacheRead === undefined ? "unknown" : `${d.notesCacheRead}%`}`);
+  const notesLabel = (d: BudgetDetails) => {
+    const base = d.notesBreakdown
+      ? `${d.notesPath ?? "unknown path"} · known-input cache read ${d.notesCacheRead === undefined ? "unknown" : d.notesCacheRead + "%"} · ${d.notesBreakdown}`
+      : `${d.notesPath ?? "unknown path"} · cache read ${d.notesCacheRead === undefined ? "unknown" : `${d.notesCacheRead}%`}`;
+    return d.replayReject && d.notesPath !== "main-cache" ? `${base} · replay skipped (${d.replayReject})` : base;
+  };
 
   const notifyDone = (ctx: ExtensionContext, r: Ready) => {
-    if (!ctx.hasUI) return status(ctx, r.background ? "background" : "foreground", "done", r.ms, r.rounds);
     const d = r.out.details;
+    if (!ctx.hasUI) return status(ctx, r.background ? "background" : "foreground", "done", r.ms, r.rounds, d.notesPath !== "main-cache" ? d.replayReject : undefined);
     const segTokens = d.segments.reduce((n, s) => n + estimateTextTokens(s.text), 0);
     const how = r.background ? ` in the background${r.rounds > 1 ? ` (+${r.rounds - 1} catch-up round)` : ""}` : "";
     const hint = d.segments.some(s => s.to >= r.from && s.mixedOmission)
@@ -312,10 +328,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     self.promise = Promise.resolve().then(async () => {
       try {
         if (ctrl.signal.aborted || !valid(ctx, source)) return;
-        const { call, inputBudget, reuse } = summaryCaller(ctx, branch, plan, source);
+        const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source);
         lastAttempt = key;
         const budget = new NoteJob(cfg, hooks);
-        const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal, reuse, budget);
+        const out = await runCompaction(plan, cfg, call, inputBudget, ctrl.signal, reuse, budget, "segment", false, replayReject);
         if (ctrl.signal.aborted) return;
         let r: Ready = { source, budget, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: true };
         if (!valid(ctx, source)) return;

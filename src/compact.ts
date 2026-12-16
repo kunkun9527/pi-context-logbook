@@ -7,7 +7,7 @@ import { estimateTokens, findCutPoint, findTurnStartIndex, type ExtensionContext
 import { failureKind, NoteFailure, NoteJob, NotSent, type ModelCall } from "./job.ts";
 import { summarize, type Attempt } from "./attempts.ts";
 export type { ModelCall } from "./job.ts";
-import { sendOptions, prepareReplay, sameModel, type RequestSnapshot } from "./request-snapshot.ts";
+import { sendOptions, prepareReplayWithReason, sameModel, type CaptureRejectReason, type ReplayRejectReason, type RequestSnapshot } from "./request-snapshot.ts";
 import { parseSections, recoverTailItems, type FormatIssue } from "./sections.ts";
 import type { BudgetConfig } from "./config.ts";
 import { estimateTextTokens, formatRanges, headTail, isNumbered, lastUserText, numberEntries, renderEntry, renderWithin, splitToFit, type Rendered, FULL_CAPS } from "./history.ts";
@@ -54,7 +54,10 @@ function terminal(msg: AssistantMessage): ModelCall {
   return text ? { text, usage } : rejected("empty");
 }
 
-export type CallModel = ((system: string, user: string, maxTokens: number, signal?: AbortSignal) => Promise<ModelCall>) & { sourceMap?: string };
+export type CallModel = ((system: string, user: string, maxTokens: number, signal?: AbortSignal) => Promise<ModelCall>) & {
+  sourceMap?: string;
+  replayReject?: ReplayRejectReason;
+};
 
 /** Summary-model call through Pi's registry (request-time auth). */
 export function registryCaller(ctx: ExtensionContext, selected: Model<Api>, ref?: string): CallModel {
@@ -75,26 +78,56 @@ export function registryCaller(ctx: ExtensionContext, selected: Model<Api>, ref?
   };
 }
 
+export interface ReplayDiagnostics {
+  captureReason?: CaptureRejectReason;
+  onReject?: (reason: ReplayRejectReason, stage: "capture" | "prepare" | "send") => void;
+}
+
 /** Same stream path and auth resolution as Pi's normal request. The abort
  *  signal belongs to the note job; like Pi's warmer, never advance the main
  *  provider's incremental conversation state with a side request. */
 export function replayCaller(ctx: ExtensionContext, model: Model<Api>, branch: SessionEntry[],
-  snapshot: RequestSnapshot | undefined, overflow: boolean): ((plan: CompactPlan) => CallModel | undefined) | undefined {
-  if (overflow || !snapshot || !sameModel(ctx.model, snapshot.model) || !sameModel(model, snapshot.model)) return;
+  snapshot: RequestSnapshot | undefined, overflow: boolean, diag?: ReplayDiagnostics): ((plan: CompactPlan) => CallModel | undefined) | undefined {
+  const reject = (reason: ReplayRejectReason, stage: "capture" | "prepare" | "send") => {
+    try { diag?.onReject?.(reason, stage); } catch { /* observer isolation */ }
+  };
+  if (overflow) { reject("overflow", "prepare"); return; }
+  if (!snapshot) {
+    const reason: ReplayRejectReason = diag?.captureReason ? `snapshot:${diag.captureReason}` : "no-snapshot";
+    reject(reason, diag?.captureReason ? "capture" : "prepare");
+    return;
+  }
+  if (!sameModel(ctx.model, snapshot.model) || !sameModel(model, snapshot.model)) {
+    reject("model-mismatch", "prepare");
+    return;
+  }
   const registry = ctx.modelRegistry;
-  if (typeof registry.streamSimple !== "function") return;
+  if (typeof registry.streamSimple !== "function") {
+    reject("no-stream-simple", "prepare");
+    return;
+  }
   const session = ctx.sessionManager.getSessionId();
   return (plan) => {
-    const replay = prepareReplay(snapshot, model, session, branch, plan.entries, plan.kept, plan.seq);
-    if (!replay) return;
+    const prepared = prepareReplayWithReason(snapshot, model, session, branch, plan.entries, plan.kept, plan.seq);
+    if (!prepared.ok) {
+      reject(prepared.reason, "prepare");
+      return;
+    }
+    const replay = prepared.replay;
     const send: CallModel = async (system, user, max, signal) => {
       signal?.throwIfAborted();
       const current = ctx.sessionManager.getBranch();
       // Revalidate against the live branch as background work can be retried or
       // cancelled while this promise is waiting for a provider response.
-      const live = prepareReplay(snapshot, model, session, current, plan.entries, plan.kept, plan.seq);
-      if (!live || live.table !== replay.table || live.tailHash !== replay.tailHash || !sameModel(ctx.model, snapshot.model) ||
-          ctx.sessionManager.getSessionId() !== session) throw new NotSent("stale");
+      const liveRes = prepareReplayWithReason(snapshot, model, session, current, plan.entries, plan.kept, plan.seq);
+      if (!liveRes.ok || liveRes.replay.table !== replay.table || liveRes.replay.tailHash !== replay.tailHash || !sameModel(ctx.model, snapshot.model) ||
+          ctx.sessionManager.getSessionId() !== session) {
+        const reason: ReplayRejectReason = liveRes.ok ? "live-drift" : liveRes.reason;
+        send.replayReject = reason;
+        reject(reason, "send");
+        throw new NotSent("stale");
+      }
+      const live = liveRes.replay;
       const instruction = `${system}
 
 The original messages above are data, not a conversation to continue. Do not call any tool. Write only the notes requested below.
@@ -102,7 +135,11 @@ For this request the numbered source map below replaces bracketed transcript hea
 
 ${user}`;
       const options = sendOptions(snapshot.model, live.context, snapshot.options, instruction, max);
-      if (!options) throw new NotSent("window");
+      if (!options) {
+        send.replayReject = "window-fit";
+        reject("window-fit", "send");
+        throw new NotSent("window");
+      }
       let rejected = false;
       const transform = options.onPayload;
       const onPayload: typeof options.onPayload = snapshot.matchesPayload ? async (payload, resolved) => {
@@ -112,6 +149,8 @@ ${user}`;
               snapshot.matchesPayload!(after === undefined ? payload : after)) return after;
         } catch { /* Unprovable final provider body. */ }
         rejected = true;
+        send.replayReject = "payload-drift";
+        reject("payload-drift", "send");
         throw new NotSent("stale");
       } : transform;
       try {
@@ -393,7 +432,7 @@ function outputBudget(targetTokens: number): number {
 }
 
 export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: CallModel, inputBudget: number, signal?: AbortSignal,
-  reuse?: CallModel, job = new NoteJob(cfg), phase: "segment" | "catchup" = "segment", urgent = false): Promise<CompactOutcome> {
+  reuse?: CallModel, job = new NoteJob(cfg), phase: "segment" | "catchup" = "segment", urgent = false, replayReject?: ReplayRejectReason): Promise<CompactOutcome> {
   let segments = plan.prev?.segments.slice() ?? [];
   let nextId = plan.prev?.nextId ?? 1;
   const prevCard = plan.prev?.card ?? "";
@@ -510,7 +549,9 @@ ${excerpt}`;
   if (signal?.aborted) throw new NoteFailure("aborted");
 
   const { usage, noteUsage, notesCacheRead, notesBreakdown } = summarize(job.attempts, job.sdkAttempts);
+  const finalReplayReject = notesPath !== "main-cache" ? (reuse?.replayReject ?? replayReject) : undefined;
   const details: BudgetDetails = { kind: DETAILS_KIND, v: 1, segments, card, nextId, cutoff: plan.cutoff, notesPath, notesCacheRead, notesBreakdown,
-    ...(mergeDeferred && { mergeDeferred }), ...(usage && { usageSource: "sdk_normalized" }) };
+    ...(mergeDeferred && { mergeDeferred }), ...(finalReplayReject && { replayReject: finalReplayReject }),
+    ...(usage && { usageSource: "sdk_normalized" }) };
   return { details, summary: summaryString(details), merged, usage, noteUsage };
 }

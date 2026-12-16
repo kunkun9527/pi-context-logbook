@@ -11,6 +11,58 @@ import { estimateTextTokens, isNumbered, renderEntry } from "./history.ts";
 type Stream = ExtensionContext["modelRegistry"]["streamSimple"];
 type Runtime = { streamSimple: Stream };
 
+export const CAPTURE_REJECT_REASONS = [
+  "not-captured",
+  "cache-retention-none",
+  "unsupported-api",
+  "model-mismatch",
+  "outbound-image",
+  "raw-image-in-scope",
+  "clone-error",
+  "payload-shape",
+] as const;
+export type CaptureRejectReason = typeof CAPTURE_REJECT_REASONS[number];
+
+export const REPLAY_REJECT_REASONS = [
+  "overflow",
+  "no-snapshot",
+  "snapshot:not-captured",
+  "snapshot:cache-retention-none",
+  "snapshot:unsupported-api",
+  "snapshot:model-mismatch",
+  "snapshot:outbound-image",
+  "snapshot:raw-image-in-scope",
+  "snapshot:clone-error",
+  "snapshot:payload-shape",
+  "no-stream-simple",
+  "not-current",
+  "model-mismatch",
+  "session-mismatch",
+  "expired",
+  "cache-retention-none",
+  "unsupported-api",
+  "prefix-mismatch",
+  "appended-structural",
+  "appended-image",
+  "source-map-missing",
+  "source-map-ambiguous",
+  "source-map-order",
+  "window-fit",
+  "payload-drift",
+  "live-drift",
+] as const;
+export type ReplayRejectReason = typeof REPLAY_REJECT_REASONS[number];
+
+export interface PreparedReplay {
+  context: Context;
+  table: string;
+  tailHash: string;
+}
+
+export type PrepareReplayResult =
+  | { ok: true; replay: PreparedReplay }
+  | { ok: false; reason: ReplayRejectReason };
+
 export interface RequestSnapshot {
   model: Model<Api>;
   context: Context;
@@ -90,9 +142,10 @@ function effectiveShape(payload: unknown, prefix?: number) {
 export function captureRequests(live?: () => unknown, imagePolicy?: () => unknown) {
   let pending: { ctx: ExtensionContext; session: string; anchor?: number } | undefined;
   let latest: RequestSnapshot | undefined;
+  let lastReject: CaptureRejectReason = "not-captured";
   let generation = 0;
   let uninstall: (() => void) | undefined;
-  const clear = () => { pending = undefined; latest = undefined; generation++; };
+  const clear = () => { pending = undefined; latest = undefined; lastReject = "not-captured"; generation++; };
   const close = () => { clear(); uninstall?.(); uninstall = undefined; };
 
   return {
@@ -111,9 +164,19 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
         }
         pending = undefined;
         latest = undefined;
+        lastReject = "not-captured";
         const id = ++generation;
         // Consume the mark but skip even the branch read and structuredClone.
-        if (options.cacheRetention === "none" || model.api === "mistral-conversations" || !sameModel(candidate.ctx.model, model)) {
+        if (options.cacheRetention === "none") {
+          lastReject = "cache-retention-none";
+          return stream.call(this, model, context, options);
+        }
+        if (model.api === "mistral-conversations") {
+          lastReject = "unsupported-api";
+          return stream.call(this, model, context, options);
+        }
+        if (!sameModel(candidate.ctx.model, model)) {
+          lastReject = "model-mismatch";
           return stream.call(this, model, context, options);
         }
         const onPayload = options.onPayload;
@@ -129,8 +192,14 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
           // Outbound transforms may hide images from still-live raw entries.
           // Ignore earlier history only if the SDK proves the compaction cut.
           const policy = imagePolicy?.();
-          if ((policy !== false && context.messages.some(hasImage)) ||
-              (typeof policy !== "boolean" && rawImageInScope(branch))) return stream.call(this, model, context, options);
+          if (policy !== false && context.messages.some(hasImage)) {
+            lastReject = "outbound-image";
+            return stream.call(this, model, context, options);
+          }
+          if (typeof policy !== "boolean" && rawImageInScope(branch)) {
+            lastReject = "raw-image-in-scope";
+            return stream.call(this, model, context, options);
+          }
           const signature = shape(model, context, options, host());
           snapshot = {
             isCurrent: () => {
@@ -150,7 +219,7 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
             prefix: branch.map(entryHash),
             anchor: candidate.anchor,
           };
-        } catch { /* exotic context/options must not prevent a main request */ }
+        } catch { lastReject = "clone-error"; /* exotic context/options must not prevent a main request */ }
         return stream.call(this, model, context, {
           ...options,
           onPayload: async (payload, resolved) => {
@@ -160,7 +229,8 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
                 const receipt = effectiveShape(result === undefined ? payload : result);
                 if (receipt) latest = { ...snapshot, time: Date.now(),
                   matchesPayload: body => effectiveShape(body, receipt.size)?.hash === receipt.hash };
-              } catch { /* Unknown body: keep the main request, not a replay snapshot. */ }
+                else lastReject = "payload-shape";
+              } catch { lastReject = "payload-shape"; /* Unknown body: keep the main request, not a replay snapshot. */ }
               snapshot = undefined;
             }
             return result;
@@ -181,11 +251,13 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
       pending = { ctx, session: ctx.sessionManager.getSessionId(), anchor };
       // No older snapshot should be reused for a request that is being rewritten.
       latest = undefined;
+      lastReject = "not-captured";
       generation++;
     },
     clear,
     close,
     latest: () => latest,
+    rejectReason: () => lastReject,
   };
 }
 
@@ -231,6 +303,11 @@ function entryMessage(entry: SessionEntry): Message | undefined {
   return convertToLlm([message])[0];
 }
 
+function contentBlocks(message: Message): unknown[] | undefined {
+  if (!Array.isArray(message.content)) return undefined;
+  return message.role === "assistant" ? message.content.filter((p) => p.type !== "thinking") : message.content;
+}
+
 function messageKey(message: Message): string {
   // Identity of source material, not of incidental assistant usage/details. Our
   // outbound view can drop whole signed thinking blocks from finished turns.
@@ -238,28 +315,82 @@ function messageKey(message: Message): string {
   return JSON.stringify([message.role, message.timestamp, content, message.role === "toolResult" ? message.toolCallId : null]);
 }
 
-export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, session: string, branch: SessionEntry[],
-  entries: SessionEntry[], kept: SessionEntry[], seq: Map<string, number>, now = Date.now()) {
+function imageIdentityKey(message: Message): string {
+  if (message.role === "toolResult") {
+    return JSON.stringify([message.role, message.timestamp, message.toolCallId, message.toolName, Boolean(message.isError)]);
+  }
+  return JSON.stringify([message.role, message.timestamp, null, null, null]);
+}
+
+/** Match an outbound message whose only difference from the raw session entry
+ *  is that image blocks were substituted in-place by text placeholders (e.g.
+ *  an image-windowing extension) or omitted while all non-image blocks stayed
+ *  byte-identical. Never matches text-only edits or mutated non-image blocks. */
+function imageSubstitutedMatch(raw: Message, outbound: Message): boolean {
+  if (!hasImage(raw) || raw.role !== outbound.role || raw.timestamp !== outbound.timestamp) return false;
+  if (raw.role === "toolResult" && outbound.role === "toolResult") {
+    if (raw.toolCallId !== outbound.toolCallId || raw.toolName !== outbound.toolName || Boolean(raw.isError) !== Boolean(outbound.isError)) {
+      return false;
+    }
+  }
+  const rawBlocks = contentBlocks(raw);
+  const outBlocks = contentBlocks(outbound);
+  if (!rawBlocks || !outBlocks) return false;
+  // Case 1: in-place replacement of image blocks by text placeholders (same length & non-image indices).
+  if (rawBlocks.length === outBlocks.length) {
+    let aligned = true;
+    for (let i = 0; i < rawBlocks.length; i++) {
+      const r = rawBlocks[i] as { type?: unknown } | undefined;
+      const o = outBlocks[i] as { type?: unknown; text?: unknown } | undefined;
+      if (r?.type === "image") {
+        if (!o || (o.type !== "image" && !(o.type === "text" && typeof o.text === "string"))) {
+          aligned = false;
+          break;
+        }
+      } else if (JSON.stringify(r) !== JSON.stringify(o)) {
+        aligned = false;
+        break;
+      }
+    }
+    if (aligned) return true;
+  }
+  // Case 2: pure omission of image blocks while keeping every non-image block byte-identical.
+  const nonImages = rawBlocks.filter((p) => (p as { type?: unknown } | undefined)?.type !== "image");
+  return outBlocks.length === nonImages.length && JSON.stringify(outBlocks) === JSON.stringify(nonImages);
+}
+
+export function prepareReplayWithReason(snapshot: RequestSnapshot, model: Model<Api>, session: string, branch: SessionEntry[],
+  entries: SessionEntry[], kept: SessionEntry[], seq: Map<string, number>, now = Date.now()): PrepareReplayResult {
   const { options, context, prefix } = snapshot;
   const age = now - snapshot.time;
-  if ((snapshot.isCurrent && !snapshot.isCurrent()) || !sameModel(snapshot.model, model) || snapshot.session !== session || age < 0 ||
-      age > (options.cacheRetention === "long" ? 55 : 4) * 60_000 ||
-      options.cacheRetention === "none" || snapshot.model.api === "mistral-conversations" ||
-      prefix.length > branch.length || !prefix.every((hash, i) => hash === entryHash(branch[i]!))) return;
+  if (snapshot.isCurrent && !snapshot.isCurrent()) return { ok: false, reason: "not-current" };
+  if (!sameModel(snapshot.model, model)) return { ok: false, reason: "model-mismatch" };
+  if (snapshot.session !== session) return { ok: false, reason: "session-mismatch" };
+  if (age < 0 || age > (options.cacheRetention === "long" ? 55 : 4) * 60_000) return { ok: false, reason: "expired" };
+  if (options.cacheRetention === "none") return { ok: false, reason: "cache-retention-none" };
+  if (snapshot.model.api === "mistral-conversations") return { ok: false, reason: "unsupported-api" };
+  if (prefix.length > branch.length || !prefix.every((hash, i) => hash === entryHash(branch[i]!))) {
+    return { ok: false, reason: "prefix-mismatch" };
+  }
   const appended = branch.slice(prefix.length);
   if (appended.some((e) => e.type === "compaction" || e.type === "branch_summary" ||
       e.type === "model_change" || e.type === "thinking_level_change" || e.type === "context_edit" ||
-      (e.type === "message" && e.message.role === "system"))) return;
+      (e.type === "message" && e.message.role === "system"))) {
+    return { ok: false, reason: "appended-structural" };
+  }
   const suffix = appended.flatMap((e) => entryMessage(e) ?? []);
   // The SDK applies the user's blockImages policy after convertToLlm. Do not
   // guess that policy or let appended raw images bypass it.
-  if (suffix.some(hasImage)) return;
+  if (suffix.some(hasImage)) return { ok: false, reason: "appended-image" };
   const messages = [...context.messages, ...suffix];
   const positions = new Map<string, number>();
+  const imageCandidates = new Map<string, { pos: number; message: Message } | "ambiguous">();
   for (const [i, message] of messages.entries()) {
     if (message.role === "system") continue;
     const key = messageKey(message);
     positions.set(key, positions.has(key) ? -1 : i + 1);
+    const idKey = imageIdentityKey(message);
+    imageCandidates.set(idKey, imageCandidates.has(idKey) ? "ambiguous" : { pos: i + 1, message });
   }
   const rows = [];
   let previous = 0;
@@ -272,17 +403,31 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
     // material on either path and are not located among the positions above.
     if (message?.role === "system") continue;
     const n = seq.get(e.id);
-    const position = message ? positions.get(messageKey(message)) : undefined;
-    if (n === undefined || position === undefined || position <= previous) return;
+    if (n === undefined || !message) return { ok: false, reason: "source-map-missing" };
+    let position = positions.get(messageKey(message));
+    if (position === -1) return { ok: false, reason: "source-map-ambiguous" };
+    if (position === undefined && hasImage(message)) {
+      const candidate = imageCandidates.get(imageIdentityKey(message));
+      if (candidate === "ambiguous") return { ok: false, reason: "source-map-ambiguous" };
+      if (candidate && imageSubstitutedMatch(message, candidate.message)) position = candidate.pos;
+    }
+    if (position === undefined) return { ok: false, reason: "source-map-missing" };
+    if (position <= previous) return { ok: false, reason: "source-map-order" };
     previous = position;
     const [header, ...body] = renderEntry(e, n, { tool: 44, args: 24, thinking: 0, text: 44 }).split("\n");
-    const role = header?.match(/^\[#\d+ ([^\]]+)\]/)?.[1] ?? message!.role;
+    const role = header?.match(/^\[#\d+ ([^\]]+)\]/)?.[1] ?? message.role;
     rows.push(`#${n} @${position} ${role} ${JSON.stringify(Array.from(body.join(" ").replace(/\s+/g, " ")).slice(0, 36).join(""))}`);
   }
   // The source map contains previews only. Bind appended entries too, so a
   // same-id edit outside the preview cannot slip through on a format retry.
   const tailHash = appended.length ? createHash("sha256").update(JSON.stringify(appended)).digest("hex") : "";
-  return { context: { ...context, messages }, table: rows.join("\n"), tailHash };
+  return { ok: true, replay: { context: { ...context, messages }, table: rows.join("\n"), tailHash } };
+}
+
+export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, session: string, branch: SessionEntry[],
+  entries: SessionEntry[], kept: SessionEntry[], seq: Map<string, number>, now = Date.now()): PreparedReplay | undefined {
+  const result = prepareReplayWithReason(snapshot, model, session, branch, entries, kept, seq, now);
+  return result.ok ? result.replay : undefined;
 }
 
 /** Single fit and send decision for replay (extra instruction), transcript and merge.

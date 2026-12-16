@@ -5,6 +5,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { makeAttempt, type Attempt, type AttemptUsage, type Failure } from "./attempts.ts";
 import type { FormatIssue } from "./sections.ts";
 import type { BudgetConfig } from "./config.ts";
+import type { ReplayRejectReason } from "./request-snapshot.ts";
 
 export interface LogbookHooks {
   /** One terminal event per SDK invocation; never contains prompts or provider errors. */
@@ -14,6 +15,8 @@ export interface LogbookHooks {
   /** Correlation only. A rejected plan never reaches the SDK or emits a terminal event. */
   onAttemptStart?: (id: string, signal: AbortSignal, started_ms: number, phase: Attempt["phase"],
     previous: readonly Attempt[]) => void;
+  /** Body-free diagnostic enum emitted when replay cannot be used. */
+  onReplayReject?: (reason: ReplayRejectReason, stage: "capture" | "prepare" | "send") => void;
   /** Optional host-scoped replay identity key (e.g. role or active feature toggles). */
   requestKey?: () => unknown;
 }
