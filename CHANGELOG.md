@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.3] - 2026-12-16
+
+- Add body-free replay rejection reason enums (`CAPTURE_REJECT_REASONS`, `REPLAY_REJECT_REASONS`) across capture, prepare, and send stages, exposed via `prepareReplayWithReason`, `LogbookHooks.onReplayReject`, `BudgetDetails.replayReject`, headless `PI_CONTEXT_LOGBOOK_STATUS=1` logs, and compaction notices without ever recording prompts or payloads.
+- Match image-bearing `toolResult` / `user` source entries during replay source-map lookup when an outbound `context` extension replaces older image blocks in-place with text placeholders (e.g. image-window eviction) or omits image blocks while keeping message identity and all non-image blocks byte-identical; text-only edits, mutated non-image blocks, ambiguous identities, and appended raw images remain strictly rejected.
+
 ## [0.4.2] - 2026-12-16
 
 - Keep validated compaction notes when optional segment consolidation (`merge`) or catch-up runs out of shared job time/attempts or returns invalid output, marking `mergeDeferred` instead of discarding the verified segment and card; external cancellation and stale-source guards still abort the job.
