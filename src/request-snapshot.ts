@@ -430,12 +430,29 @@ export function prepareReplay(snapshot: RequestSnapshot, model: Model<Api>, sess
   return result.ok ? result.replay : undefined;
 }
 
+const IMAGE_BLOCK_TOKENS = 1_600;
+
+/** Estimate tokens of a serialized Pi Context without counting raw base64 image
+ *  payload bytes as text tokens (which would inflate a single PNG by ~100x). */
+function estimateContextTokens(context: Context): number {
+  let images = 0;
+  const serialized = JSON.stringify(context, (_key, value) => {
+    if (value && typeof value === "object" && !Array.isArray(value) &&
+        (value as { type?: unknown }).type === "image" && typeof (value as { data?: unknown }).data === "string") {
+      images++;
+      return { type: "image" };
+    }
+    return value;
+  });
+  return estimateTextTokens(serialized) + images * IMAGE_BLOCK_TOKENS;
+}
+
 /** Single fit and send decision for replay (extra instruction), transcript and merge.
  *  Pi's tokenizer is provider-specific; keep a packing margin on the serialized request. */
 export function sendOptions(model: Model<Api>, context: Context, options: ModelsSimpleStreamOptions,
   instruction: string, defaultOutput: number): ModelsSimpleStreamOptions | undefined {
   const room = Math.floor(model.contextWindow * 0.9) - 1024 -
-    estimateTextTokens(JSON.stringify(context)) - estimateTextTokens(instruction);
+    estimateContextTokens(context) - estimateTextTokens(instruction);
   const limit = Math.floor(Math.min(room, defaultOutput, options.maxTokens ?? Infinity, model.maxTokens ?? Infinity));
   // Responses adapters round max_output_tokens up to 16 even when the room is smaller.
   const minimum = ["openai-responses", "azure-openai-responses", "openai-codex-responses"].includes(model.api) ? 16 : 1;

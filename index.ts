@@ -8,7 +8,7 @@ import { NoteJob, NoteFailure, NoteSetupFailure, NotSent, publicFailureReason, t
 export type { Attempt, AttemptUsage } from "./src/attempts.ts";
 export { summarize as summarizeAttempts } from "./src/attempts.ts";
 export type { LogbookHooks } from "./src/job.ts";
-import { estimateBranchTokens, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
+import { estimateBranchTokens, hasCompressibleGain, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
 import { loadConfig, type BudgetConfig } from "./src/config.ts";
 import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
@@ -22,6 +22,7 @@ import { buildView } from "./src/view.ts";
 const TAG = "[context-logbook]";
 const STATUS_KEY = "context-logbook";
 const FOREGROUND_COOLDOWN_MS = 60_000;
+const MAX_FOREGROUND_COOLDOWN_MS = 600_000;
 
 /** A computed compaction, not yet written to the session. */
 interface Ready {
@@ -267,6 +268,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   let ready: Ready | undefined;
   let retryAfter = 0;
   let foregroundRetryAfter = -Infinity;
+  let foregroundFailures = 0;
   // A submitted prompt is in Pi's preflight (input hooks, auth) until agent_start;
   // isIdle() is still true then, but ctx.compact() would race the starting run.
   let preparing = false;
@@ -283,6 +285,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     clearIdle();
     retryAfter = 0;
     foregroundRetryAfter = -Infinity;
+    foregroundFailures = 0;
     lastAttempt = undefined;
     const old = foreground;
     foreground = undefined;
@@ -317,6 +320,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     const branch = ctx.sessionManager.getBranch();
     const plan = planCompaction(branch, cfg.keepRecentTokens);
     if (!plan) return;
+    const window = ctx.model?.contextWindow ?? 0;
+    const tokens = ctx.getContextUsage()?.tokens ?? 0;
+    const nearWindow = window > 0 && tokens >= Math.floor(window * 0.75);
+    if (!nearWindow && !hasCompressibleGain(plan, cfg.carryTokens)) return;
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
     if (lastAttempt === key) return;
@@ -439,15 +446,20 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
           r = takeReady(ctx);
         }
         if (!r) {
+          const branch = ctx.sessionManager.getBranch();
+          const nearWindow = window > 0 && tokens >= Math.floor(window * 0.75);
+          const candidate = planCompaction(branch, cfg.keepRecentTokens) ?? planCompaction(branch, 2_000);
+          if (!candidate || (!nearWindow && !hasCompressibleGain(candidate, cfg.carryTokens))) return;
           if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (mid-run ${k(tokens)} ≥ ${k(hard)})…`);
-          r = await compactNow(ctx, ctx.sessionManager.getBranch(), true, signal);
+          r = await compactNow(ctx, branch, true, signal);
         }
         if (signal.aborted || !valid(ctx, r.source)) return;
       } catch (e) {
         if (!signal.aborted) {
           const reason = publicFailureReason(e);
           if (e instanceof NoteFailure && !(e instanceof NotSent) && reason !== "aborted" && reason !== "stale") {
-            foregroundRetryAfter = monotonicNow() + FOREGROUND_COOLDOWN_MS;
+            foregroundFailures++;
+            foregroundRetryAfter = monotonicNow() + Math.min(MAX_FOREGROUND_COOLDOWN_MS, FOREGROUND_COOLDOWN_MS * (2 ** (foregroundFailures - 1)));
           }
           status(ctx, "foreground", reason, Date.now() - started);
           if (ctx.hasUI) ctx.ui.notify(`${TAG} mid-run compaction failed ${failureLabel(reason)}; the run continues`, "warning");
@@ -465,6 +477,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       showStatus(ctx, r.out.details); // the entry is not on the branch yet, and no session_compact follows
       if (ctx.signal?.aborted || !valid(ctx, r.source)) return;
       foregroundRetryAfter = -Infinity;
+      foregroundFailures = 0;
       return { entries: [...event.entries, compactionEntry(r)] };
     }
     if (tokens != null && tokens >= cfg.triggerTokens) startBackground(ctx, `mid-run ${k(tokens)} ≥ ${k(cfg.triggerTokens)}`);
