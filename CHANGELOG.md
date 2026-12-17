@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.4] - 2026-12-17
+
+- Support structured `<item sources="a-b">…</item>` entries inside `<segment>` and leading `<sources>…</sources>` inside `<card>` so domain `#number` prose (e.g. `#4 rebar`, `AWG #10`, `Permit #2025`, `#0`) no longer collides with strict message-citation validation, while keeping full backward compatibility with legacy `#n` responses and AST-level preserved-tail item recovery.
+- Gate automatic post-compaction triggers (`turn_end` and `startBackground`) on real compressible gain (`hasCompressibleGain`: either evicting an image or exceeding `carryTokens` of text when below 75% of the context window), and apply exponential backoff (60s → 120s → 240s, capped at 10m, reset on success) on consecutive automatic foreground failures without affecting manual `/compact` or live overflow.
+- Fix `sendOptions` context token estimation to count image blocks at a bounded image estimate (`1,600` tokens) instead of raw base64 byte length, preventing false replay window rejections on 128K–256K models when captured prefixes contain images.
+
 ## [0.4.3] - 2026-12-16
 
 - Add body-free replay rejection reason enums (`CAPTURE_REJECT_REASONS`, `REPLAY_REJECT_REASONS`) across capture, prepare, and send stages, exposed via `prepareReplayWithReason`, `LogbookHooks.onReplayReject`, `BudgetDetails.replayReject`, headless `PI_CONTEXT_LOGBOOK_STATUS=1` logs, and compaction notices without ever recording prompts or payloads.
