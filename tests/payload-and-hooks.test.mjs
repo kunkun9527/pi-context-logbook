@@ -239,6 +239,8 @@ test("compaction prompt separates grounded decisions from guesses and keeps next
   assert.match(out.details.card, /### In-progress user request #1 \(full text\)\nfix bug/);
   assert.match(seenSystem, /grounded decisions/);
   assert.match(seenUser, /None — ready to respond\./);
+  assert.match(seenUser, /every earlier to-do the user explicitly asked for that is still open/);
+  assert.match(seenUser, /drop a to-do only when it is done, or the user cancelled or replaced it/);
   assert.match(seenUser, /dead ends or ruled-out alternatives/);
 });
 
