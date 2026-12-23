@@ -1,6 +1,6 @@
 # Real-provider tests
 
-Environment for sections 1–6: Pi 1.7.0, Claude through a local proxy that moves the system prompt after the first user message, 2026-12-02. Section 7 ran later on Pi 1.9.0 and lists its own environment.
+Environment for sections 1–6: Pi 1.7.0, Claude through a local proxy that moves the system prompt after the first user message, 2026-12-02. Sections 7 and 8 ran later and describe their own setup.
 
 Sections 1–5 ran before the extension's text was translated to English, so the prompts, labels, and notices quoted there were Chinese at the time; section 6 uses the English version.
 
@@ -106,3 +106,25 @@ Pi 1.9.0, Claude through the same local proxy. Summary model `main`, so the note
 - In the first compaction only the catch-up round reused the request: the first round could not locate Pi's opening system message in the replayed request and fell back to the transcript. Fixed in 0.2.1.
 
 **Rerun on 0.2.1** (same setup; the prompt now insists on one read per step, because Haiku otherwise sometimes read all 8 files at once): 3 runs, 6 compactions each, all on the reused request, including the first (60–61% read from cache; the others 52%). All 3 final tables were correct. In separate diagnostic runs with per-round logging, every catch-up round reused the request (about 60K read from cache each).
+
+## 8. Earlier to-dos survive a change of topic (gpt-6-luna and claude-haiku-5-5, 2026-12-23)
+
+Compares the task-card prompt just before the to-do fix in 0.4.5 (commit `96f85a4`, "old") with the one released in 0.4.5 ("new").
+
+**Method**: two hand-written Chinese conversations of 11 short messages, each compacted twice in a row (#1–#6, then #7–#10 on top of the first result) with the default config. The compaction code called the real model with the transcript (no reuse of a main request, thinking level not pinned). Counted: what the card's "Next steps and to-dos" says after the second compaction. Every output was also read by hand, because a keyword count mistakes "Docker docs: cancelled" for a revived to-do.
+
+**A. Deferred to-do.** The user first asks for three side tasks (CSV test, Docker docs, log level `debug`). Later the user cancels the Docker docs, changes the log level to `warn` "but later", and has the CSV test done. An unrelated request follows and is finished. Only the log level is still open.
+
+| Notes model | Prompt | Log level listed as open | Cancelled or finished task listed as open |
+|---|---|---|---|
+| gpt-6-luna | old | 6/10 | 0/10 |
+| gpt-6-luna | new | **10/10** | 0/10 |
+| claude-haiku-5-5 | old | 0/5 | 0/5 |
+| claude-haiku-5-5 | new | **5/5** | 0/5 |
+
+- The 4 misses of gpt-6-luna said only "None — ready to respond."
+- With the old prompt, claude-haiku-5-5 always wrote "None — ready to respond."; 2 of the 5 cards then said nothing about the log level there, and 3 added it as a deferred note, contradicting the "None".
+
+**B. Plain change of topic.** The user asks for a CSV test early on, then only talks about other things. Both prompts kept it in 5/5 runs on both models, and neither turned the assistant's own suggestions (component library, dark mode, caching) into to-dos. The old wording therefore failed on deferred to-dos, not on every change of topic.
+
+**Limits**: small samples and short, made-up conversations. Real long sessions, other models, and notes written by reusing the main request were not tested.

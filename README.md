@@ -31,7 +31,7 @@ Notes:
 
 ## What’s new in 0.4.5
 
-- To-dos you asked for stay in the task card until they are done, cancelled, or replaced, even after you move on to another topic. Ideas you did not ask for stay out.
+- To-dos you asked for stay in the task card until they are done, cancelled, or replaced, even after you move on to another topic. Ideas you did not ask for stay out. In a small test with a to-do put off for “later”, the card still listed it in 10 of 10 runs with GPT-6 Luna (6 of 10 before) and 5 of 5 with Claude Haiku 5.5 (0 of 5 before); see [the method and limits](docs/VERIFY.md#8-earlier-to-dos-survive-a-change-of-topic-gpt-6-luna-and-claude-haiku-5-5-2026-12-23).
 - Decisions based on checked evidence are recorded as settled instead of as guesses, so they are not reopened after a compaction.
 - Dead ends and ruled-out approaches are recorded too, so they are not retried.
 
