@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.5] - 2026-12-23
+
+- Keep every to-do the user explicitly asked for in the task card's next steps until it is done, cancelled, or replaced, even when a newer request is about something else. Improvements the user did not ask for and finished work stay out, and the card says "None — ready to respond." when nothing is open.
+- Record decisions made after inspecting files or running tools as settled, with their rationale; only claims that were never checked are marked "unverified".
+- Record dead ends and ruled-out approaches in the notes and the task card, and keep them when segments are merged, so they are not retried.
+- Let a separate notes model see more of the preserved tail when it updates the task card: up to 60K tokens or a third of its input budget, whichever is smaller (was 30K or a quarter).
+
 ## [0.4.4] - 2026-12-17
 
 - Support structured `<item sources="a-b">…</item>` entries inside `<segment>` and leading `<sources>…</sources>` inside `<card>` so domain `#number` prose (e.g. `#4 rebar`, `AWG #10`, `Permit #2025`, `#0`) no longer collides with strict message-citation validation, while keeping full backward compatibility with legacy `#n` responses and AST-level preserved-tail item recovery.
