@@ -180,7 +180,7 @@ test("opaque payloads, previous_response_id, unknown imagePolicy with images, an
 });
 
 test("clipped kept tail discloses exact source coverage ranges and oversized split-turn request is labeled excerpt", async () => {
-  const longAsk = "REQ:" + "a".repeat(3500) + ":END";
+  const longAsk = "REQ:" + "a".repeat(17000) + ":END";
   const branch = [
     msg(1, "user", longAsk),
     msg(2, "assistant", "working"),
@@ -209,6 +209,39 @@ test("clipped kept tail discloses exact source coverage ranges and oversized spl
   assert.match(out.details.card, /\[Source coverage: [^\n]*: #3\]/);
   assert.equal(out.details.card.match(/\[Source coverage:/g)?.length, 1);
   assert.match(out.details.card, /### In-progress user request #1 \(excerpt\)\nREQ:/);
+});
+
+test("medium-long split-turn request stays full text and prompt separates grounded decisions from guesses", async () => {
+  const mediumAsk = "REQ:" + "b".repeat(4000) + "MID-RULE" + "c".repeat(4000) + ":END";
+  const branch = [msg(1, "user", mediumAsk), msg(2, "assistant", "working"), msg(3, "user", "tail")];
+  const plan = {
+    entries: [branch[0], branch[1]],
+    kept: [branch[2]],
+    firstKeptEntryId: branch[2].id,
+    from: 1,
+    to: 2,
+    splitTurn: true,
+    ask: mediumAsk,
+    askSource: 1,
+    seq: numberEntries(branch),
+    cutoff: 4000,
+  };
+  let seenSystem = "", seenUser = "";
+  const out = await runCompaction(
+    plan,
+    DEFAULT_CONFIG,
+    async (sys, user) => {
+      seenSystem = sys;
+      seenUser = user;
+      return { text: "<segment>#1–#2 seg</segment><card>### Progress\ndone</card>" };
+    },
+    20_000,
+  );
+  assert.match(out.details.card, /### In-progress user request #1 \(full text\)\nREQ:/);
+  assert.match(out.details.card, /MID-RULE/);
+  assert.match(seenSystem, /grounded decisions/);
+  assert.match(seenUser, /None — ready to respond\./);
+  assert.match(seenUser, /dead ends or ruled-out alternatives/);
 });
 
 test("observeUsage, onAttemptStart and sdkUsage separate observed cache metrics from SDK-normalized compatibility usage", async () => {

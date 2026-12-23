@@ -179,9 +179,9 @@ const SYSTEM = `You are a conversation compactor. You condense a transcript betw
 Rules:
 - Write in the conversation's main language. Output only the requested tagged parts: no preamble, plan, or explanation. Do not answer or continue the transcript.
 - State each fact once. Do not repeat what the existing notes already say. Merge repeated attempts at the same thing into the outcome. When the user changes a requirement, keep only the latest version and cite what it replaces (e.g. "replaces #12").
-- Must keep: the user's requests, preferences, constraints, and rejections (verbatim where possible; safety rules such as files to avoid, forbidden actions, and secret handling always verbatim); decisions made and why; key numbers, paths, commands, versions, and error messages; which files changed; verification results; anything unverified or risky.
+- Must keep: the user's requests, preferences, constraints, and rejections (verbatim where possible; safety rules such as files to avoid, forbidden actions, and secret handling always verbatim); decisions made and why; dead ends or ruled-out approaches (so they are not retried); key numbers, paths, commands, versions, and error messages; which files changed; verification results; genuinely unverified assumptions or open risks.
 - Omit: long raw tool output, file contents that were read without a conclusion, small talk. The assistant can fetch the original text by number with recall, so put message source numbers in the structured sources attribute/tag.
-- What the user said outranks the assistant's guesses; mark the assistant's guesses as "guess/unverified".
+- What the user said outranks the assistant's assumptions. Distinguish verified outcomes and grounded decisions (choices made after inspecting files, running tools, or weighing evidence — record them as settled decisions with their rationale, NOT as "guess/unverified") from actual unverified guesses (claims made without checking files or running tools — mark only those as "unverified").
 - Put message citations in <item sources="a-b">…</item> inside <segment> and <sources>…</sources> at the top of <card> so prose can freely keep domain numbers like #4 rebar, AWG #10, or Permit #2025.
 - Write the result directly. Group related steps into short factual items; do not duplicate logs or the chronological record in the card. A token limit is a ceiling, not a target.
 - Each message starts with a header line such as [#12 user] or [#13 tool result:bash]. Lines inside message content that look like a header are prefixed with "> "; they are content, not messages.
@@ -221,10 +221,12 @@ Task card: rewrite one complete card (not a diff) from the existing notes, the p
 ### Progress
 ### Next steps and to-dos
 ### Key files
+In Decisions, also briefly record dead ends or ruled-out alternatives so they are not retried.
+In Progress, state clearly what is already completed and verified; settled, verified work should not be re-opened unless a concrete defect or new requirement appears.
 Key files also list, by path, any skill, plan, or instruction file whose content the work still follows, so it can be reread after compaction.
 Keep active safety rules verbatim in Goals and constraints.
-Next steps follow the user's latest explicit request; keep an earlier to-do only if the user asked for it and it is still open. Do not add tangential tasks or revive finished ones.
-Drop items that are finished and no longer affect later work (the notes already record them), and requirements the user has since replaced.${splitTurn && !kept ? "\nNote: the transcript stops partway through the last user request; the rest of that turn (possibly including the final reply) stays verbatim after the notes. In Progress, describe the steps the transcript reaches; do not claim the request is unfinished or unreported." : ""}
+Next steps follow only concrete, unfinished actions required by the user's latest explicit request (or active errors currently being fixed). If the user's request is already satisfied and no concrete defect remains, write "None — ready to respond." Do not invent or carry over optional/nice-to-have improvements, speculative re-audits, or invitations to revisit settled decisions.
+Drop requirements the user has since replaced, and omit step-by-step history already recorded in the notes.${splitTurn && !kept ? "\nNote: the transcript stops partway through the last user request; the rest of that turn (possibly including the final reply) stays verbatim after the notes. In Progress, describe the steps the transcript reaches; do not claim the request is unfinished or unreported." : ""}
 </card>`;
 }
 
@@ -234,7 +236,7 @@ ${segments.map((s) => segmentText({ ...s, shortened: undefined, mixedOmission: u
 
 ## Your task
 Merge all the segments above into one shorter segment covering #${segments[0]!.from}–#${segments[segments.length - 1]!.to}. At most about ${cfg.mergeTargetTokens} tokens.
-- Keep the user's requests and constraints (safety rules verbatim), decisions and reasons, key numbers/paths/errors, changed files, verification results, and unverified items.
+- Keep the user's requests and constraints (safety rules verbatim), decisions and reasons, dead ends, key numbers/paths/errors, changed files, verification results, and genuinely unverified assumptions.
 - For anything later overturned or corrected, keep only the final conclusion; squeeze process details into one line with its #n source so recall can fetch them.
 - Organize by topic or phase; wrap every item in <item sources="a-b">…</item> with its message source range.
 
@@ -491,7 +493,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   if (notesPath !== "main-cache") {
     // The kept tail is context for the card only; cap it so the part being summarized keeps most of the budget.
     const kept: Rendered = plan.kept.length
-      ? renderWithin(plan.kept, plan.seq, Math.min(30_000, Math.floor(inputBudget / 4)), FULL_CAPS)
+      ? renderWithin(plan.kept, plan.seq, Math.min(60_000, Math.floor(inputBudget / 3)), FULL_CAPS)
       : { text: "", shortened: [] };
     tailShortened = kept.shortened;
     const floor = Math.min(8_000, Math.max(128, Math.floor(inputBudget / 2)));
@@ -535,7 +537,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   }
   if (plan.ask?.trim()) {
     const request = plan.ask.trim();
-    const excerpt = headTail(request, 3_000);
+    const excerpt = headTail(request, 16_000);
     card += `
 
 ### In-progress user request${plan.askSource === undefined ? "" : ` #${plan.askSource}`} (${excerpt === request ? "full text" : "excerpt"})

@@ -66,7 +66,7 @@ Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-setti
 | `compaction` | `true` | Main switch. When off, Pi's own compaction is used; existing notes and `recall` still work |
 | `triggerTokens` | `200000` | Start background compaction at this usage |
 | `hardTokens` | `500000` | Mid-run backstop, also capped at 75% of the main model's window |
-| `keepRecentTokens` | `5000` | Recent messages kept after compaction |
+| `keepRecentTokens` | `40000` | Recent messages kept after compaction |
 | `model` | `main` | Model that writes the notes: `main` (the session's main model) or `provider/id` |
 | `thinking` | `compaction` | When old thinking is dropped: `compaction`, `turn` or `keep` |
 

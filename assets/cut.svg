@@ -33,7 +33,7 @@
 <rect x="498" y="62" width="28" height="30" rx="3" class="blb" stroke-width="1.2"/>
 <rect x="530" y="62" width="40" height="30" rx="3" class="blb" stroke-width="1.2"/>
 <rect x="574" y="62" width="30" height="30" rx="3" class="blb" stroke-width="1.2"/>
-<text x="612" y="52" class="mu" font-size="12">kept verbatim (~5K)</text>
+<text x="612" y="52" class="mu" font-size="12">kept verbatim (~40K)</text>
 <rect x="612" y="62" width="30" height="30" rx="3" class="acb" stroke-width="1.2"/>
 <rect x="646" y="62" width="44" height="30" rx="3" class="acb" stroke-width="1.2"/>
 <rect x="694" y="62" width="24" height="30" rx="3" class="acb" stroke-width="1.2"/>

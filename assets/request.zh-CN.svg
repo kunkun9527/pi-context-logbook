@@ -64,12 +64,12 @@
 <rect x="394" y="496" width="110" height="22" rx="4" class="bx" stroke-width="1.2"/>
 <text x="449" y="511" class="fg" font-size="11.5" text-anchor="middle">#87 assistant</text>
 <text x="40" y="535" class="mu" font-size="11.5">#n 是消息在当前分支上的位置；笔记和 recall 用同一套编号</text>
-<text x="560" y="486" class="mu" font-size="12">默认约 5K</text>
+<text x="560" y="486" class="mu" font-size="12">默认约 40K</text>
 <rect x="24" y="563" width="14" height="14" rx="3" class="acb" stroke-width="1.2"/>
 <text x="46" y="574" class="mu" font-size="12">从缓存读：前缀不变</text>
 <rect x="290" y="563" width="14" height="14" rx="3" class="wrb" stroke-width="1.2"/>
 <text x="312" y="574" class="mu" font-size="12">写入缓存：新增或重写</text>
 <path d="M563,565 L568,570 L563,575 L558,570 Z" class="bl"/>
 <text x="578" y="574" class="mu" font-size="12">缓存断点</text>
-<text x="24" y="600" class="mu" font-size="12">预算（默认值）：系统提示约 10K + 分段 ≤ 15K + 任务卡 ≤ 1.5K + 最近消息约 5K ≈ 32K</text>
+<text x="24" y="600" class="mu" font-size="12">预算（默认值）：系统提示约 10K + 分段 ≤ 15K + 任务卡 ≤ 1.5K + 最近消息约 40K ≈ 67K</text>
 </svg>

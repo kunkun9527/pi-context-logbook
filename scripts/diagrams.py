@@ -348,9 +348,9 @@ EN = {
                 "header": ["Fixed text"], "seg1": ["Earlier segments stay", "byte-identical"],
                 "seg2": ["New segment, appended last", "Shortened messages are listed;", "recall fetches their originals"],
                 "bp": ["Breakpoint: extension"], "card": ["At most about 1.5K", "Rewritten every compaction;", "last, so earlier cache stays"],
-                "recent": ["About 5K by default"]},
+                "recent": ["About 40K by default"]},
         "legend": [("acb", "Read from cache: unchanged prefix"), ("wrb", "Written to cache: new or rewritten"), ("bp", "Cache breakpoint")],
-        "foot": "Budget (defaults): system prompt ~10K + segments ≤15K + task card ≤1.5K + recent ~5K ≈ 32K",
+        "foot": "Budget (defaults): system prompt ~10K + segments ≤15K + task card ≤1.5K + recent ~40K ≈ 67K",
     },
     "how": {
         "title": "How a compaction happens",
@@ -361,7 +361,7 @@ EN = {
             ("acb", "Next request", ["system prompt, opening,", "notes and recent tail;", "originals stay in the", "session for recall"]),
         ],
         "side": [
-            ("Catch-up round", ["Messages added meanwhile exceed", "keepRecentTokens + carryTokens (5K + 4K)?", "One more round summarizes them first."]),
+            ("Catch-up round", ["Messages added meanwhile exceed", "keepRecentTokens + carryTokens (40K + 4K)?", "One more round summarizes them first."]),
             ("Backstop at hardTokens", ["Default 500K, at most 75% of the window:", "wait for the background job, or compact", "in place between two steps."]),
         ],
         "foot": "Manual /compact and Pi's own compaction also go through the notes model.",
@@ -396,12 +396,12 @@ EN = {
         "steps": [
             ("bx", "Trigger", ["end of a turn or step,", "usage ≥ triggerTokens", "(default 200K)"]),
             ("blb", "Background notes", ["the summary model", "writes the notes; you", "keep typing, the run", "keeps going"]),
-            ("wrb", "Catch-up round", ["only if over 5K + 4K", "was added meanwhile:", "one more round", "summarizes it first"]),
+            ("wrb", "Catch-up round", ["only if over 40K + 4K", "was added meanwhile:", "one more round", "summarizes it first"]),
             ("bx", "Switch in safely", ["idle: at once,", "no model call", "mid-run: at the end", "of the next step"]),
         ],
-        "next": "Next request: about 32K with the defaults",
-        "bar": [(150, "acb", "system + tools + opening"), (14, "acb", None), (200, "acb", "notes: older segments"),
-                (50, "wrb", "new"), (36, "wrb", "card"), (64, "wrb", "recent 5K")],
+        "next": "Next request: about 67K with the defaults",
+        "bar": [(150, "acb", "system + tools + opening"), (14, "acb", None), (180, "acb", "notes: older segments"),
+                (46, "wrb", "new"), (36, "wrb", "card"), (88, "wrb", "recent 40K")],
         "legend": ["read from cache", "written to cache"],
         "orig": ["Originals stay", "every message stays", "in the session; recall", "searches them or", "fetches #from–#to"],
         "foot": "Other cases (backstop, manual /compact, overflow, session open, idle): see below.",
@@ -419,7 +419,7 @@ EN = {
     },
     "cut": {
         "title": "Where a compaction cuts",
-        "zones": ["in earlier segments", "summarized into a new segment", "kept verbatim (~5K)"],
+        "zones": ["in earlier segments", "summarized into a new segment", "kept verbatim (~40K)"],
         "cut": ["cut point (Pi's findCutPoint)", "never between a tool call and its result"],
         "cards": [
             ("One turn too long", ["The cut goes inside the turn (split turn),", "and that turn's user request is copied", "verbatim into the task card."]),
@@ -464,9 +464,9 @@ ZH = {
                 "header": ["固定文字"], "seg1": ["之前的分段", "逐字节不变"],
                 "seg2": ["新分段追加在最后", "缩短过的消息列在末尾，", "recall 可取回原文"],
                 "bp": ["断点：扩展设置"], "card": ["最多约 1.5K", "每次压缩都重写；", "放在最后，不影响前面的缓存"],
-                "recent": ["默认约 5K"]},
+                "recent": ["默认约 40K"]},
         "legend": [("acb", "从缓存读：前缀不变"), ("wrb", "写入缓存：新增或重写"), ("bp", "缓存断点")],
-        "foot": "预算（默认值）：系统提示约 10K + 分段 ≤ 15K + 任务卡 ≤ 1.5K + 最近消息约 5K ≈ 32K",
+        "foot": "预算（默认值）：系统提示约 10K + 分段 ≤ 15K + 任务卡 ≤ 1.5K + 最近消息约 40K ≈ 67K",
     },
     "how": {
         "title": "一次压缩是怎么发生的",
@@ -477,7 +477,7 @@ ZH = {
             ("acb", "下一次请求", ["系统提示 + 固定开场", "+ 笔记 + 最近消息；", "原文仍在会话里，", "可用 recall 取回"]),
         ],
         "side": [
-            ("追赶轮", ["压缩期间新增的消息超过", "keepRecentTokens + carryTokens（5K + 4K）时，", "先再总结一轮，保留的尾巴保持很小。"]),
+            ("追赶轮", ["压缩期间新增的消息超过", "keepRecentTokens + carryTokens（40K + 4K）时，", "先再总结一轮，避免保留的尾巴过大。"]),
             ("hardTokens 兜底", ["默认 500K，且不超过窗口的 75%：", "等后台任务完成，", "或在两步之间就地压缩。"]),
         ],
         "foot": "手动 /compact 和 Pi 自带的压缩，也都交给笔记模型来写。",
@@ -512,12 +512,12 @@ ZH = {
         "steps": [
             ("bx", "触发", ["一轮或一步结束时，", "用量 ≥ triggerTokens", "（默认 200K）"]),
             ("blb", "后台写笔记", ["笔记模型写笔记；", "你照常输入，", "运行也照常继续"]),
-            ("wrb", "需要时追赶一轮", ["期间新增超过", "5K + 4K 时，", "先再总结一轮"]),
+            ("wrb", "需要时追赶一轮", ["期间新增超过", "40K + 4K 时，", "先再总结一轮"]),
             ("bx", "在安全点换上", ["空闲时：立即换上，", "不再调用模型", "运行中：在下一步", "结束时换上"]),
         ],
-        "next": "下一次请求：默认约 32K",
-        "bar": [(150, "acb", "系统提示 + 工具 + 开场"), (14, "acb", None), (200, "acb", "笔记：旧分段"),
-                (50, "wrb", "新分段"), (36, "wrb", "任务卡"), (64, "wrb", "最近 5K")],
+        "next": "下一次请求：默认约 67K",
+        "bar": [(150, "acb", "系统提示 + 工具 + 开场"), (14, "acb", None), (180, "acb", "笔记：旧分段"),
+                (46, "wrb", "新分段"), (36, "wrb", "任务卡"), (88, "wrb", "最近 40K")],
         "legend": ["从缓存读取", "写入缓存"],
         "orig": ["原文都还在", "每条消息都留在会话里；", "recall 按关键词检索，", "或按 #from–#to 取原文"],
         "foot": "兜底、手动 /compact、溢出、打开会话、空闲等其他情况，见下文。",
@@ -535,7 +535,7 @@ ZH = {
     },
     "cut": {
         "title": "每次压缩从哪里切",
-        "zones": ["已在之前的分段里", "总结成一个新分段", "原样保留（约 5K）"],
+        "zones": ["已在之前的分段里", "总结成一个新分段", "原样保留（约 40K）"],
         "cut": ["切分点（Pi 的 findCutPoint）", "不会把工具调用和它的结果拆开"],
         "cards": [
             ("单独一轮太长", ["在这一轮内部切开（split turn），", "并把这一轮的用户请求原文", "复制进任务卡。"]),
