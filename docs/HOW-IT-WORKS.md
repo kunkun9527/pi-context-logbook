@@ -2,15 +2,15 @@
 
 Back to the [README](../README.md) · [简体中文](HOW-IT-WORKS.zh-CN.md)
 
-pi-context-logbook is a Pi extension that compacts the context of long sessions. Once a session grows past a threshold, a summary model (by default the session's main model) writes notes in the background, and the result is switched in at the next safe point, so neither you nor a running task waits for it. After compaction a request is about 67K with the defaults (see the [budget](#what-a-compacted-request-looks-like)), laid out so that most of it is read from the prompt cache. The original messages stay in the session and can be fetched at any time with the `recall` tool.
+pi-context-logbook is a Pi extension that compacts the context of long sessions. Once a session grows past a threshold, a summary model (by default the session's main model) writes notes in the background, and the result is switched in at the next safe point, so neither you nor a running task waits for it. After compaction a request is about 32K with the defaults (see the [budget](#what-a-compacted-request-looks-like)), laid out so that most of it is read from the prompt cache. The original messages stay in the session and can be fetched at any time with the `recall` tool.
 
-<p align="center"><img src="../assets/flow.svg" alt="A background compaction: trigger, background notes, a catch-up round only if needed, switch in at a safe point; the next request is about 67K, mostly read from cache, and the originals stay available through recall" width="800"></p>
+<p align="center"><img src="../assets/flow.svg" alt="A background compaction: trigger, background notes, a catch-up round only if needed, switch in at a safe point; the next request is about 32K, mostly read from cache, and the originals stay available through recall" width="800"></p>
 
 ## A background compaction, step by step
 
 1. **Trigger.** At the end of a turn (`agent_settled`), or of a step during a run (`turn_end`), a background job starts if context usage ≥ `triggerTokens` (default 200K).
 2. **Compute.** The summary model writes the notes without blocking anything: you can keep typing and a run keeps going.
-3. **Catch up if needed.** Messages added while the notes were computed stay verbatim after the switch. If they exceed `keepRecentTokens` + `carryTokens` (default 40K + 4K), one more round first summarizes them on top of the result not yet switched in, so the kept tail stays bounded and the first request after the switch rewrites less cache. Only one round is made.
+3. **Catch up if needed.** Messages added while the notes were computed stay verbatim after the switch. If they exceed `keepRecentTokens` + `carryTokens` (default 5K + 4K), one more round first summarizes them on top of the result not yet switched in, so the kept tail stays small and the first request after the switch rewrites little cache. Only one round is made.
 4. **Switch in at the next safe point.**
    - Idle: at once through `ctx.compact()`. The result is ready, so this takes no model call.
    - During a run of tool calls: at the end of the next step, written as that step's boundary entry. The run continues and the next request uses the compacted context. `ctx.compact()` is never called during a run, because Pi aborts the run first.
@@ -71,7 +71,7 @@ Why most of it is read from cache:
 
 ## How the notes are written
 
-<p align="center"><img src="../assets/cut.svg" alt="Where a compaction cuts: earlier segments, history summarized into a new segment, and about 40K kept verbatim; a too-long turn is split and its request copied into the task card; very large history is summarized in chunks" width="800"></p>
+<p align="center"><img src="../assets/cut.svg" alt="Where a compaction cuts: earlier segments, history summarized into a new segment, and about 5K kept verbatim; a too-long turn is split and its request copied into the task card; very large history is summarized in chunks" width="800"></p>
 
 - **The tail belongs to the card, not the new segment.** Both the request and the format correction name the cut. If the answer has a valid card and a single complete pair of sections, Logbook can remove whole, top-level items that cite only the preserved tail. It keeps the original numbers, continuation lines and wording of the remaining items. This does not spend a retry. The recent messages still follow the notes verbatim.
 - **Mixed sources need extra care.** When an item cites both sides of the cut, Logbook first asks for a rewrite if the job still has its one correction available. If that fails to separate the sources, it can keep the other valid items and omit the mixed item rather than shorten its citation. If the correction itself fails validation, it can use the first answer’s checked items and card together. A notice and a persistent `recall` reminder flag possible gaps, including after a merge. No two answers are spliced together. The check verifies citation bounds, not the truth of the prose.
@@ -130,7 +130,7 @@ Settings live in `~/.pi/agent/context-logbook.json` and are edited through `/ctx
 
 | Field | Default | Description |
 |---|---|---|
-| `keepRecentTokens` | `40000` | Recent messages kept after compaction |
+| `keepRecentTokens` | `5000` | Recent messages kept after compaction |
 | `carryTokens` | `4000` | Messages added during a background compaction beyond `keepRecentTokens` that are carried over verbatim; more triggers one catch-up round (1000–100000) |
 
 **Note sizes**

@@ -180,7 +180,7 @@ test("opaque payloads, previous_response_id, unknown imagePolicy with images, an
 });
 
 test("clipped kept tail discloses exact source coverage ranges and oversized split-turn request is labeled excerpt", async () => {
-  const longAsk = "REQ:" + "a".repeat(17000) + ":END";
+  const longAsk = "REQ:" + "a".repeat(3500) + ":END";
   const branch = [
     msg(1, "user", longAsk),
     msg(2, "assistant", "working"),
@@ -211,9 +211,8 @@ test("clipped kept tail discloses exact source coverage ranges and oversized spl
   assert.match(out.details.card, /### In-progress user request #1 \(excerpt\)\nREQ:/);
 });
 
-test("medium-long split-turn request stays full text and prompt separates grounded decisions from guesses", async () => {
-  const mediumAsk = "REQ:" + "b".repeat(4000) + "MID-RULE" + "c".repeat(4000) + ":END";
-  const branch = [msg(1, "user", mediumAsk), msg(2, "assistant", "working"), msg(3, "user", "tail")];
+test("compaction prompt separates grounded decisions from guesses and keeps next steps convergent", async () => {
+  const branch = [msg(1, "user", "fix bug"), msg(2, "assistant", "working"), msg(3, "user", "tail")];
   const plan = {
     entries: [branch[0], branch[1]],
     kept: [branch[2]],
@@ -221,7 +220,7 @@ test("medium-long split-turn request stays full text and prompt separates ground
     from: 1,
     to: 2,
     splitTurn: true,
-    ask: mediumAsk,
+    ask: "fix bug",
     askSource: 1,
     seq: numberEntries(branch),
     cutoff: 4000,
@@ -237,8 +236,7 @@ test("medium-long split-turn request stays full text and prompt separates ground
     },
     20_000,
   );
-  assert.match(out.details.card, /### In-progress user request #1 \(full text\)\nREQ:/);
-  assert.match(out.details.card, /MID-RULE/);
+  assert.match(out.details.card, /### In-progress user request #1 \(full text\)\nfix bug/);
   assert.match(seenSystem, /grounded decisions/);
   assert.match(seenUser, /None — ready to respond\./);
   assert.match(seenUser, /dead ends or ruled-out alternatives/);

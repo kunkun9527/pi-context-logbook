@@ -42,7 +42,7 @@ test("foreground failure cools down growing branches without affecting live over
     rmSync(dir, { recursive: true, force: true });
   });
   writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({
-    triggerTokens: 150000, hardTokens: 150000, keepRecentTokens: 5000, model: "mock/m",
+    triggerTokens: 150000, hardTokens: 150000, model: "mock/m",
   }));
   const timers = [];
   const hooks = { onAttempt: row => timers.push(row) };

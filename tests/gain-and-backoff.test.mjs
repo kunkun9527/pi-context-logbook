@@ -43,7 +43,7 @@ test("automatic turn_end skips unshrinkable image-in-tail spins and backs off ex
     rmSync(dir, { recursive: true, force: true });
   });
   writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({
-    triggerTokens: 150000, hardTokens: 150000, keepRecentTokens: 5000, carryTokens: 4000, model: "mock/m",
+    triggerTokens: 150000, hardTokens: 150000, carryTokens: 4000, model: "mock/m",
   }));
 
   const events = new Map();

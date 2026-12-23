@@ -537,7 +537,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   }
   if (plan.ask?.trim()) {
     const request = plan.ask.trim();
-    const excerpt = headTail(request, 16_000);
+    const excerpt = headTail(request, 3_000);
     card += `
 
 ### In-progress user request${plan.askSource === undefined ? "" : ` #${plan.askSource}`} (${excerpt === request ? "full text" : "excerpt"})

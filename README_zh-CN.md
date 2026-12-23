@@ -66,7 +66,7 @@ Pi 1.7 及以上，笔记模型与当前主模型相同时，写笔记也能复�
 | `compaction` | `true` | 总开关。关掉后退回 Pi 自带的压缩；已有笔记和 `recall` 仍可用 |
 | `triggerTokens` | `200000` | 用量达到这里开始后台压缩 |
 | `hardTokens` | `500000` | 运行中的兜底，同时不超过主模型窗口的 75% |
-| `keepRecentTokens` | `40000` | 压缩后保留的最近消息 |
+| `keepRecentTokens` | `5000` | 压缩后保留的最近消息 |
 | `model` | `main` | 写笔记的模型：`main`（会话主模型）或 `provider/id` |
 | `thinking` | `compaction` | 旧 thinking 什么时候丢：`compaction` / `turn` / `keep` |
 

@@ -41,7 +41,7 @@
 <text x="623" y="108" class="mu" font-size="12.5">system prompt, opening,</text><text x="623" y="127" class="mu" font-size="12.5">notes and recent tail;</text><text x="623" y="146" class="mu" font-size="12.5">originals stay in the</text><text x="623" y="165" class="mu" font-size="12.5">session for recall</text>
 <rect x="24" y="218" width="368" height="100" rx="6" class="wrb" stroke-width="1.2"/>
 <text x="40" y="243" class="fg" font-size="13.5" font-weight="600">Catch-up round</text>
-<text x="40" y="266" class="mu" font-size="12.5">Messages added meanwhile exceed</text><text x="40" y="285" class="mu" font-size="12.5">keepRecentTokens + carryTokens (40K + 4K)?</text><text x="40" y="304" class="mu" font-size="12.5">One more round summarizes them first.</text>
+<text x="40" y="266" class="mu" font-size="12.5">Messages added meanwhile exceed</text><text x="40" y="285" class="mu" font-size="12.5">keepRecentTokens + carryTokens (5K + 4K)?</text><text x="40" y="304" class="mu" font-size="12.5">One more round summarizes them first.</text>
 <rect x="408" y="218" width="368" height="100" rx="6" class="wrb" stroke-width="1.2"/>
 <text x="424" y="243" class="fg" font-size="13.5" font-weight="600">Backstop at hardTokens</text>
 <text x="424" y="266" class="mu" font-size="12.5">Default 500K, at most 75% of the window:</text><text x="424" y="285" class="mu" font-size="12.5">wait for the background job, or compact</text><text x="424" y="304" class="mu" font-size="12.5">in place between two steps.</text>

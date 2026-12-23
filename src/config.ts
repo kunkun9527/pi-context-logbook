@@ -53,7 +53,7 @@ export const DEFAULT_CONFIG: Readonly<BudgetConfig> = Object.freeze({
   idleCompact: false,
   idleMinutes: 29,
   idleMinTokens: 60_000,
-  keepRecentTokens: 40_000,
+  keepRecentTokens: 5_000,
   carryTokens: 4_000,
   segmentTokens: 3_000,
   cardTokens: 1_500,
