@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { replayCaller, runCompaction } from "../src/compact.ts";
+import { effectiveBudgets, replayCaller, runCompaction } from "../src/compact.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { numberEntries } from "../src/history.ts";
 import { NoteJob } from "../src/job.ts";
 import { captureRequests, prepareReplay } from "../src/request-snapshot.ts";
-import { DETAILS_KIND, isBudgetDetails } from "../src/state.ts";
+import { DETAILS_KIND, isBudgetDetails, SUMMARY_HEADER } from "../src/state.ts";
 
 const model = {
   api: "anthropic-messages",
@@ -242,6 +242,56 @@ test("compaction prompt separates grounded decisions from guesses and keeps next
   assert.match(seenUser, /every earlier to-do the user explicitly asked for that is still open/);
   assert.match(seenUser, /drop a to-do only when it is done, or the user cancelled or replaced it/);
   assert.match(seenUser, /dead ends or ruled-out alternatives/);
+  assert.match(seenUser, /### Verified facts and parameters/);
+  assert.match(seenUser, /### Working artifacts/);
+  assert.match(SUMMARY_HEADER, /Trust the verified facts, decisions, and working artifact paths/);
+});
+
+test("effectiveBudgets scales large compaction spans and skips huge-span mixed-sources retry when recovery succeeds", async () => {
+  const baseCfg = { segmentTokens: 3_000, cardTokens: 1_500 };
+  assert.deepEqual(effectiveBudgets(100_000, baseCfg), baseCfg);
+  assert.deepEqual(effectiveBudgets(473_000, baseCfg), { segmentTokens: 9_460, cardTokens: 4_730 });
+  assert.deepEqual(effectiveBudgets(900_000, baseCfg), { segmentTokens: 10_000, cardTokens: 5_000 });
+  const highCfg = { segmentTokens: 20_000, cardTokens: 8_000 };
+  assert.deepEqual(effectiveBudgets(900_000, highCfg), highCfg, "never lowers a higher configured ceiling");
+
+  // Huge span (>=200K): scaled budgets appear in prompt and recoverTailItems accepts clean items in 1 call without a huge retry.
+  const huge = msg(1, "user", "x".repeat(473_000 * 4));
+  const tail = msg(2, "user", "tail follow-up");
+  const branch = [huge, tail];
+  const plan = {
+    entries: [huge],
+    kept: [tail],
+    firstKeptEntryId: tail.id,
+    from: 1,
+    to: 1,
+    splitTurn: false,
+    seq: numberEntries(branch),
+    cutoff: 3000,
+  };
+  const seenPrompts = [];
+  const replay = async (_sys, prompt) => {
+    seenPrompts.push(prompt);
+    return {
+      text: "<segment>#1 earlier fact\n#1–#2 crossing fact</segment><card><sources>1-2</sources>\n### Working artifacts\n/tmp/work/out.json</card>",
+      usage: okNotes.usage,
+    };
+  };
+  replay.sourceMap = "2: #1\n3: #2";
+  const res = await runCompaction(
+    plan,
+    DEFAULT_CONFIG,
+    async () => assert.fail("should not fall back to transcript"),
+    600_000,
+    undefined,
+    replay,
+    new NoteJob(DEFAULT_CONFIG),
+  );
+  assert.equal(seenPrompts.length, 1);
+  assert.match(seenPrompts[0], /At most about 9460 tokens/);
+  assert.match(seenPrompts[0], /At most about 4730 tokens/);
+  assert.equal(res.details.segments[0].mixedOmission, true);
+  assert.match(res.details.card, /### Working artifacts/);
 });
 
 test("observeUsage, onAttemptStart and sdkUsage separate observed cache metrics from SDK-normalized compatibility usage", async () => {

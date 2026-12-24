@@ -86,7 +86,7 @@ export function latestState(branch: SessionEntry[]): BranchState | undefined {
 }
 
 export const SUMMARY_HEADER =
-  "Notes on this session's earlier history, written by a summary model from the original messages. #n is a message number; when you need details, use the recall tool to fetch the original text by number or keyword. Where the notes conflict with the original messages that follow, the original messages win.";
+  "Notes on this session's earlier history, written by a summary model from the original messages. #n is a message number; when you need details, use the recall tool to fetch the original text by number or keyword. Where the notes conflict with the original messages that follow, the original messages win. Trust the verified facts, decisions, and working artifact paths in the task card; continue directly from Next steps without re-discovering the workspace or re-reading already-extracted files unless a concrete discrepancy appears.";
 export const SEGMENT_OPEN = "<history-segment";
 export const CARD_OPEN = "<task-card";
 

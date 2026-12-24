@@ -21,7 +21,7 @@ function parseSourceSpec(spec: string, upper: number): ParsedSpec | undefined {
   const ranges: Array<[number, number]> = [];
   let min = Infinity;
   let max = -Infinity;
-  for (const part of trimmed.split(",")) {
+  for (const part of trimmed.split(/[,;]/)) {
     const m = /^#?(\d+)(?:[ \t]*[-–—][ \t]*#?(\d+))?$/.exec(part.trim());
     if (!m) return undefined;
     const lo = Number(m[1]);
@@ -48,7 +48,7 @@ function parseStructuredItems(body: string, upper: number):
   let rest = body.trim();
   const items: StructuredItem[] = [];
   while (rest) {
-    const open = /^<item\s+sources="([^"]*)"\s*>/.exec(rest);
+    const open = /^<item\s+sources=(?:"([^"]*)"|'([^']*)')\s*>/.exec(rest);
     if (!open) return { ok: false, issue: "opening" };
     const close = "</item>";
     const end = rest.indexOf(close, open[0].length);
@@ -56,7 +56,7 @@ function parseStructuredItems(body: string, upper: number):
     const inner = rest.slice(open[0].length, end).trim();
     if (!inner) return { ok: false, issue: "empty" };
     if (/<\/?(?:item|segment|card)\b/i.test(inner)) return { ok: false, issue: "nested" };
-    const spec = parseSourceSpec(open[1]!, upper);
+    const spec = parseSourceSpec((open[1] ?? open[2])!, upper);
     if (!spec) return { ok: false, issue: "segment-sources" };
     items.push({ spec, text: inner });
     rest = rest.slice(end + close.length).trimStart();
@@ -90,9 +90,15 @@ function parseCardBody(body: string, cardTo: number): { ok: true; text: string }
   return { ok: true, text: body };
 }
 
+function unwrapOuterFence(text: string): string {
+  const trimmed = text.trim();
+  const m = /^```[A-Za-z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(trimmed);
+  return m ? m[1]!.trim() : trimmed;
+}
+
 function extractRawSections(text: string, tags: string[]):
   { ok: true; bodies: string[] } | { ok: false; issue: FormatIssue } {
-  let rest = text.trim();
+  let rest = unwrapOuterFence(text);
   const bodies: string[] = [];
   for (const tag of tags) {
     // Keep accepting the historical optional numeric id, never use it as state.

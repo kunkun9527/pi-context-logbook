@@ -115,3 +115,27 @@ test("hasCompressibleGain skips tiny post-compaction text slices while allowing 
   assert.equal(hasCompressibleGain({ entries: [smallText, imgEntry], kept: [], seq, prev }, 4_000), true, "evicting an image is always worthwhile");
   assert.equal(hasCompressibleGain({ entries: [smallText, bigText], kept: [], seq, prev }, 4_000), true, "text >= carryTokens allowed");
 });
+
+test("outer code fences, single-quoted sources, and semicolon lists parse cleanly while outer prose still fails", () => {
+  const fenced = [
+    "```xml",
+    "<segment>",
+    "<item sources='4-5; 6'>Checked parameter table.</item>",
+    "</segment>",
+    "<card>",
+    "<sources>4-8</sources>",
+    "### Verified facts and parameters",
+    "- Limit = 42 kPa",
+    "</card>",
+    "```",
+  ].join("\n");
+  const seen = [];
+  const parsed = parseSections(fenced, ["segment", "card"], 4, 6, 8, (issue) => seen.push(issue));
+  assert.deepEqual(seen, []);
+  assert.deepEqual(parsed, [
+    "[#4–#5, #6] Checked parameter table.",
+    "### Verified facts and parameters\n- Limit = 42 kPa",
+  ]);
+  assert.equal(parseSections("Here is the summary:\n" + fenced, ["segment", "card"], 4, 6, 8), undefined);
+  assert.equal(parseSections(fenced + "\nDone.", ["segment", "card"], 4, 6, 8), undefined);
+});

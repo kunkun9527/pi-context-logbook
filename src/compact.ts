@@ -179,8 +179,8 @@ const SYSTEM = `You are a conversation compactor. You condense a transcript betw
 Rules:
 - Write in the conversation's main language. Output only the requested tagged parts: no preamble, plan, or explanation. Do not answer or continue the transcript.
 - State each fact once. Do not repeat what the existing notes already say. Merge repeated attempts at the same thing into the outcome. When the user changes a requirement, keep only the latest version and cite what it replaces (e.g. "replaces #12").
-- Must keep: the user's requests, preferences, constraints, and rejections (verbatim where possible; safety rules such as files to avoid, forbidden actions, and secret handling always verbatim); decisions made and why; dead ends or ruled-out approaches (so they are not retried); key numbers, paths, commands, versions, and error messages; which files changed; verification results; genuinely unverified assumptions or open risks.
-- Omit: long raw tool output, file contents that were read without a conclusion, small talk. The assistant can fetch the original text by number with recall, so put message source numbers in the structured sources attribute/tag.
+- Must keep: the user's requests, preferences, constraints, and rejections (verbatim where possible; safety rules such as files to avoid, forbidden actions, and secret handling always verbatim); decisions made and why; dead ends or ruled-out approaches (so they are not retried); exact extracted parameters, thresholds, requirements, counts, IDs, and computed values from inspected files/tools (with units and source filenames); workspace and scratch/intermediate artifacts created or extracted (e.g. helper scripts, build scripts, converted text/markdown files under /tmp or the workspace, and what each holds so the assistant never re-scans directories or re-extracts already-read files); key paths, commands, versions, and error messages; which files changed; verification results; genuinely unverified assumptions or open risks.
+- Omit: repetitive raw tool logs, boilerplate text, and verbose dumps once their exact parameters, paths, and conclusions have been recorded; small talk. The assistant can fetch the original text by number with recall, so put message source numbers in the structured sources attribute/tag.
 - What the user said outranks the assistant's assumptions. Distinguish verified outcomes and grounded decisions (choices made after inspecting files, running tools, or weighing evidence — record them as settled decisions with their rationale, NOT as "guess/unverified") from actual unverified guesses (claims made without checking files or running tools — mark only those as "unverified").
 - Put message citations in <item sources="a-b">…</item> inside <segment> and <sources>…</sources> at the top of <card> so prose can freely keep domain numbers like #4 rebar, AWG #10, or Permit #2025.
 - Write the result directly. Group related steps into short factual items; do not duplicate logs or the chronological record in the card. A token limit is a ceiling, not a target.
@@ -217,13 +217,17 @@ Output two parts, exactly in this format:
 <sources>1-${kept ? keptTo : to}</sources>
 Task card: rewrite one complete card (not a diff) from the existing notes, the previous card, the new transcript, and the preserved tail. Progress and Next steps follow the latest state in the preserved tail. List the cited message numbers (or "none") in the leading <sources>…</sources> tag. At most about ${cfg.cardTokens} tokens. Fixed sections:
 ### Goals and constraints
+### Verified facts and parameters
 ### Decisions
 ### Progress
 ### Next steps and to-dos
 ### Key files
+### Working artifacts
+In Verified facts and parameters, record compact, exact numbers, limits, requirements, counts, and computed findings already extracted from inspected files/tools (with units and source filename) so the assistant does not re-read those source files.
 In Decisions, also briefly record dead ends or ruled-out alternatives so they are not retried.
 In Progress, state clearly what is already completed and verified; settled, verified work should not be re-opened unless a concrete defect or new requirement appears.
-Key files also list, by path, any skill, plan, or instruction file whose content the work still follows, so it can be reread after compaction.
+Key files list, by path, primary source/deliverable files plus any skill, plan, or instruction file whose content the work still follows.
+Working artifacts list, by exact path, scratch/intermediate files and scripts already created or extracted (e.g. under /tmp or working directories) and what each contains or generates, so the assistant never re-scans directories or recreates them.
 Keep active safety rules verbatim in Goals and constraints.
 Next steps list concrete, unfinished actions only: first those required by the user's latest explicit request (or active errors currently being fixed), then every earlier to-do the user explicitly asked for that is still open, including ones found only in the existing notes or the previous card. A newer request on another topic does not close an earlier one; drop a to-do only when it is done, or the user cancelled or replaced it. If nothing the user asked for is still open and no concrete defect remains, write "None — ready to respond." Do not invent or carry over improvements the user did not ask for, speculative re-audits, or invitations to revisit settled decisions.
 Drop requirements the user has since replaced, and omit step-by-step history already recorded in the notes.${splitTurn && !kept ? "\nNote: the transcript stops partway through the last user request; the rest of that turn (possibly including the final reply) stays verbatim after the notes. In Progress, describe the steps the transcript reaches; do not claim the request is unfinished or unreported." : ""}
@@ -249,7 +253,7 @@ Output only:
 /** One correction per logical job, not per transport or recursion level. */
 async function callTagged(job: NoteJob, phase: Attempt["phase"], transport: Attempt["transport"],
   call: CallModel, user: string, maxTokens: number, tags: string[], from: number, to: number,
-  cardTo: number, signal?: AbortSignal, urgent = false, narrow?: () => string) {
+  cardTo: number, signal?: AbortSignal, urgent = false, narrow?: () => string, skipMixedRetry = false) {
   let prompt = user;
   let reserve: string[] | undefined;
   for (;;) {
@@ -262,10 +266,12 @@ async function callTagged(job: NoteJob, phase: Attempt["phase"], transport: Atte
         const reject = (issue = formatIssue) => { if (issue) rejected(issue); return undefined; };
         if (cardTo <= to || phase === "merge") return reject();
         const clean = recoverTailItems(text, from, to, cardTo);
-        // Pure tail duplicates cost no retry. Give a mixed item the existing
-        // correction first, then disclose any omission instead of inventing sources.
+        // Pure tail duplicates cost no retry. On huge spans where a full retry
+        // would re-send hundreds of thousands of tokens for a single boundary-
+        // crossing item whose tail facts stay verbatim below, accept the
+        // recovered clean items directly instead of burning a second huge call.
         if (!clean) return reject();
-        if (clean.mixed && job.canCorrectAfterCurrent()) {
+        if (clean.mixed && !skipMixedRetry && job.canCorrectAfterCurrent()) {
           reserve = clean.parts;
           formatIssue = "mixed-sources";
           return reject();
@@ -451,6 +457,27 @@ function sumTokens(segments: Segment[]): number {
 }
 
 
+/** Scale summary token ceilings smoothly on large spans (>150K) so dense
+ *  multi-document sessions retain exact parameters and artifact maps instead
+ *  of suffering extreme 80:1 lossy compression. Small spans keep cfg unchanged. */
+export function effectiveBudgets(spanTokens: number, cfg: Pick<BudgetConfig, "segmentTokens" | "cardTokens">): { segmentTokens: number; cardTokens: number } {
+  if (!Number.isFinite(spanTokens) || spanTokens <= 150_000) {
+    return { segmentTokens: cfg.segmentTokens, cardTokens: cfg.cardTokens };
+  }
+  const segmentTokens = Math.max(cfg.segmentTokens, Math.min(10_000, Math.round(spanTokens * 0.02)));
+  const cardTokens = Math.max(cfg.cardTokens, Math.min(5_000, Math.round(spanTokens * 0.01)));
+  return { segmentTokens, cardTokens };
+}
+
+function planSpanTokens(plan: CompactPlan): number {
+  let tokens = 0;
+  for (const e of plan.entries) {
+    if (e.type === "message") tokens += estimateTokens(e.message);
+    else if (isNumbered(e)) tokens += Math.ceil(renderEntry(e, plan.seq.get(e.id) ?? 0, FULL_CAPS).length / 4);
+  }
+  return tokens;
+}
+
 /** Output allowance: reasoning models spend part of it thinking. */
 function outputBudget(targetTokens: number): number {
   return Math.max(16_000, targetTokens * 4);
@@ -468,19 +495,23 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
 
   const keptFrom = plan.kept.length ? plan.seq.get(plan.kept[0]!.id) ?? 0 : 0;
   const keptTo = plan.kept.length ? plan.seq.get(plan.kept[plan.kept.length - 1]!.id) ?? 0 : 0;
-  const max = outputBudget(cfg.segmentTokens + cfg.cardTokens);
+  const spanTokens = planSpanTokens(plan);
+  const scaled = effectiveBudgets(spanTokens, cfg);
+  const effectiveCfg: BudgetConfig = { ...cfg, ...scaled };
+  const skipMixedRetry = spanTokens >= 200_000;
+  const max = outputBudget(effectiveCfg.segmentTokens + effectiveCfg.cardTokens);
   let card = prevCard;
   let tailShortened: number[] = [];
   let notesPath: BudgetDetails["notesPath"] = "transcript";
   if (reuse) {
     const beforeReplay = job.attempts.length;
     try {
-      const { parts, mixedOmission } = await callTagged(job, phase, "replay", reuse, segmentPrompt(cfg, segments, card,
+      const { parts, mixedOmission } = await callTagged(job, phase, "replay", reuse, segmentPrompt(effectiveCfg, segments, card,
         "The map below locates original messages; use the printed #message numbers, not map positions, as citations.\n" +
         `Only #${plan.from}–#${plan.to} are new segment material. Earlier messages are reference only.` +
         (plan.kept.length ? ` #${keptFrom}–#${keptTo} are preserved-tail material for the card only.` : "") + "\n" + (reuse.sourceMap ?? ""),
         plan.from, plan.to, plan.splitTurn, plan.kept.length ? "Use the map above to locate this range in the original messages." : "", keptFrom, keptTo),
-        max, ["segment", "card"], plan.from, plan.to, Math.max(plan.to, keptTo), signal);
+        max, ["segment", "card"], plan.from, plan.to, Math.max(plan.to, keptTo), signal, false, undefined, skipMixedRetry);
       segments.push({ id: nextId++, from: plan.from, to: plan.to, text: parts[0]!, ...(mixedOmission && { mixedOmission }) });
       card = parts[1]!;
       notesPath = "main-cache";
@@ -511,7 +542,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
       const from = i === 0 ? plan.from : (nums[0] ?? plan.from);
       const to = last ? plan.to : (nums[nums.length - 1] ?? plan.to);
       let rendered = renderWithin(chunk, plan.seq, budget(card), FULL_CAPS);
-      const segment = (tail: string) => segmentPrompt(cfg, segments, card, rendered.text, from, to,
+      const segment = (tail: string) => segmentPrompt(effectiveCfg, segments, card, rendered.text, from, to,
         last && plan.splitTurn, last ? tail : "", keptFrom, keptTo);
       const { parts, mixedOmission } = await callTagged(job, phase, "transcript", call, segment(kept.text), max,
         ["segment", "card"], from, to, last && kept.text ? Math.max(to, keptTo) : to, signal, urgent, () => {
@@ -521,14 +552,14 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
           }
           return segment("") + (last && plan.kept.length
             ? "\n\n[Preserved tail omitted to fit; do not infer or cite its contents.]" : "");
-        });
+        }, skipMixedRetry);
       const { shortened } = rendered;
       segments.push({ id: nextId++, from, to, text: parts[0]!, ...(mixedOmission && { mixedOmission }), ...(shortened.length ? { shortened } : {}) });
       card = parts[1]!;
     }
   }
   // This section is ours: drop any copy the model carried over, then add the current one.
-  card = card.replace(/\n*### In-progress user request(?: #[1-9][0-9]*)? \((?:verbatim|excerpt|full text)\)[\s\S]*?(?=\n### (?:Goals and constraints|Decisions|Progress|Next steps and to-dos|Key files)\s*\n|$)/g, "")
+  card = card.replace(/\n*### In-progress user request(?: #[1-9][0-9]*)? \((?:verbatim|excerpt|full text)\)[\s\S]*?(?=\n### (?:Goals and constraints|Verified facts and parameters|Decisions|Progress|Next steps and to-dos|Key files|Working artifacts)\s*\n|$)/g, "")
     .replace(/\n*\[Source coverage: the summary model saw these preserved messages shortened or not at all; recall before relying on exact details: [^\n]*\]/g, "").trimEnd();
   if (tailShortened.length) {
     card += `
