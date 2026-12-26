@@ -1,6 +1,8 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { MAX_SETTINGS_BYTES, readBoundedJson } from "./json-file.ts";
 
 export type ThinkingMode = "compaction" | "turn" | "keep";
 export const THINKING_MODES: readonly ThinkingMode[] = ["compaction", "turn", "keep"];
@@ -136,25 +138,23 @@ export function parseConfig(raw: unknown): ParsedConfig {
 }
 
 export function loadConfig(path = configPath()): ParsedConfig {
-  let text: string;
   try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return parseConfig(undefined);
-  }
-  try {
-    return parseConfig(JSON.parse(text));
+    return parseConfig(readBoundedJson(path));
   } catch (e) {
-    return { config: { ...DEFAULT_CONFIG }, warnings: [`${path}: invalid JSON (${(e as Error).message}); using defaults`] };
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return parseConfig(undefined);
+    const reason = e instanceof SyntaxError ? "invalid JSON" : (e as Error).message;
+    return { config: { ...DEFAULT_CONFIG }, warnings: [`${path}: ${reason}; using defaults`] };
   }
 }
 
 function readRaw(path: string): Record<string, unknown> {
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-  } catch {
-    // missing or invalid file: start from an empty object
+    const parsed = readBoundedJson(path);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch (e) {
+    // Keep the existing missing/malformed-file recovery. Never replace a
+    // special file or silently discard a file we could not safely inspect.
+    if (!(e instanceof SyntaxError) && (e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
   return {};
 }
@@ -171,7 +171,21 @@ export function saveConfigField(key: keyof BudgetConfig, value: unknown, path = 
   const current = readRaw(path);
   current[key] = value;
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(current, null, 2)}\n`, "utf8");
-  renameSync(tmp, path);
+  const text = JSON.stringify(current, null, 2) + "\n";
+  if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) throw new Error("settings file exceeds 1 MiB");
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  const fd = openSync(tmp, "wx", 0o600);
+  let published = false;
+  try {
+    try {
+      writeFileSync(fd, text, "utf8");
+    } finally {
+      closeSync(fd); // release the handle before replacing on Windows
+    }
+    renameSync(tmp, path);
+    published = true;
+  } finally {
+    // Remove only a temp file whose exclusive create succeeded.
+    if (!published) try { unlinkSync(tmp); } catch { /* best effort */ }
+  }
 }
