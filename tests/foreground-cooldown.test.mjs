@@ -104,3 +104,67 @@ test("foreground failure cools down growing branches without affecting live over
   assert.equal(calls, timers.length, "one terminal accounting event per model call");
   await fire("session_shutdown");
 });
+
+test("foreground NotSent failures (e.g. window overflow on summary model) enter cooldown instead of spinning every turn", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "logbook-notsent-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({
+    triggerTokens: 150000, hardTokens: 150000, model: "mock/m",
+  }));
+  const notices = [];
+  const events = new Map();
+  let now = 0, findCalls = 0;
+  logbook({ on(k, f) { events.set(k, [...(events.get(k) ?? []), f]); },
+    registerCommand() {}, registerTool() {} }, undefined, () => now);
+  const model = { api: "openai-completions", provider: "mock", id: "m",
+    maxTokens: 4096, contextWindow: 250000 };
+  const branch = [];
+  function grow() {
+    const i = branch.length;
+    branch.push({ type: "message", id: String(i), parentId: i ? String(i - 1) : null,
+      timestamp: new Date(1000 + i).toISOString(),
+      message: { role: "user", content: "source-".repeat(500), timestamp: 1000 + i } });
+  }
+  for (let i = 0; i < 8; i++) grow();
+  // Omitting modelRegistry.complete triggers NotSent("error") inside compact.ts.
+  const ctx = { model, hasUI: true, ui: { notify(text, level) { notices.push({ text, level }); }, setStatus() {} },
+    mode: "print", isIdle: () => false,
+    modelRegistry: { find() { findCalls++; return model; } },
+    getContextUsage: () => ({ tokens: 150000 }),
+    sessionManager: { getSessionId: () => "pi-ns", getBranch: () => branch.slice() } };
+  async function fire(name, e = {}) {
+    let result;
+    for (const f of events.get(name) ?? []) result = await f(e, ctx) ?? result;
+    return result;
+  }
+  const turn = () => fire("turn_end", { outcome: "completed", entries: [] });
+  await fire("session_start");
+  assert.equal(await turn(), undefined);
+  const firstFinds = findCalls;
+  assert.ok(firstFinds > 0);
+  assert.match(notices.at(-1)?.text ?? "", /\(error\)/);
+  // Within the 60s cooldown window, growing turns must not spin-retry compaction.
+  for (const ms of [1000, 10000, 30000, 59999]) {
+    now = ms;
+    grow();
+    assert.equal(await turn(), undefined);
+    assert.equal(findCalls, firstFinds);
+  }
+  // At 60s expiry, foreground retries once and doubles the cooldown to 120s.
+  now = 60000;
+  grow();
+  assert.equal(await turn(), undefined);
+  assert.ok(findCalls > firstFinds, "retries after first cooldown expires");
+  const secondFinds = findCalls;
+  now = 179999;
+  grow();
+  assert.equal(await turn(), undefined);
+  assert.equal(findCalls, secondFinds, "second failure doubles cooldown to 120s");
+  await fire("session_shutdown");
+});

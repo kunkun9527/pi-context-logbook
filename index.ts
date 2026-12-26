@@ -457,7 +457,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       } catch (e) {
         if (!signal.aborted) {
           const reason = publicFailureReason(e);
-          if (e instanceof NoteFailure && !(e instanceof NotSent) && reason !== "aborted" && reason !== "stale") {
+          if (e instanceof NoteFailure && reason !== "aborted" && reason !== "stale" && reason !== "unchanged-cut") {
             foregroundFailures++;
             foregroundRetryAfter = monotonicNow() + Math.min(MAX_FOREGROUND_COOLDOWN_MS, FOREGROUND_COOLDOWN_MS * (2 ** (foregroundFailures - 1)));
           }
