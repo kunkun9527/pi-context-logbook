@@ -69,6 +69,7 @@ Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-setti
 | `hardTokens` | `500000` | Mid-run backstop; leaves room for Pi’s reserved tokens and background work |
 | `keepRecentTokens` | `5000` | Recent messages kept after compaction |
 | `model` | `main` | Model that writes the notes: `main` (the session's main model) or `provider/id` |
+| `modelThinking` | `default` | Thinking level for standalone note calls (`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); cached same-model replays keep the main request's level |
 | `thinking` | `compaction` | When old thinking is dropped: `compaction`, `turn` or `keep` |
 
 At 1M context the defaults stay 200K/500K. On smaller windows, check the effective thresholds in `/ctx-status`. Long tool output in note transcripts and non-full recall gets a bounded preview; `recall({from, full: true})` still fetches the original.

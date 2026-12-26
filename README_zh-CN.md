@@ -69,6 +69,7 @@ Pi 1.7 及以上，笔记模型与当前主模型相同时，写笔记也能复�
 | `hardTokens` | `500000` | 运行中兜底线；为 Pi 预留量和后台计算留出空间 |
 | `keepRecentTokens` | `5000` | 压缩后保留的最近消息 |
 | `model` | `main` | 写笔记的模型：`main`（会话主模型）或 `provider/id` |
+| `modelThinking` | `default` | 独立写笔记调用的思考等级（`default` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；复用主缓存时保持主请求等级 |
 | `thinking` | `compaction` | 旧 thinking 什么时候丢：`compaction` / `turn` / `keep` |
 
 1M 窗口仍默认 200K/500K。小窗口的实际阈值见 `/ctx-status`。笔记转录和非 full 的 recall 为超长工具输出生成限长预览；`recall({from, full: true})` 仍可取回原文。

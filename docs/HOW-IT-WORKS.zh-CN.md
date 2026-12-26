@@ -155,6 +155,7 @@ Claude 的 thinking 带签名，不能改写，只能整段保留或整段丢弃
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `model` | `main` | 写笔记的模型：`main` 是当时会话的主模型（虚拟模型下，是最后一次应答的实际模型）；或 `provider/id`，例如更便宜的模型 |
+| `modelThinking` | `default` | 独立写笔记调用（独立模型、转录稿回退与分段合并）的思考等级：`default`（保持厂商默认）、`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。复用主请求提示缓存时仍沿用主请求的思考等级，避免破坏缓存 |
 | `thinking` | `compaction` | 见[旧 thinking](#旧-thinking) |
 | `cacheAnchor` | `true` | 在最后一个笔记分段上设缓存断点（Claude，Responses / Anthropic 格式）；请求已有 4 个断点时跳过，请求用 1h TTL 时也用 1h |
 

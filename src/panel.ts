@@ -1,7 +1,7 @@
 // /ctx-settings panel over ~/.pi/agent/context-logbook.json.
 import { getSelectListTheme, getSettingsListTheme, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Container, Input, SelectList, SettingsList, Text, fuzzyFilter, getKeybindings, type Component, type SettingItem } from "@earendil-works/pi-tui";
-import { DEFAULT_CONFIG, NUMBER_RANGES, THINKING_MODES, fieldWarnings, loadConfig, saveConfigField, type BudgetConfig } from "./config.ts";
+import { DEFAULT_CONFIG, MODEL_THINKING_LEVELS, NUMBER_RANGES, THINKING_MODES, fieldWarnings, loadConfig, saveConfigField, type BudgetConfig } from "./config.ts";
 
 const k = (n: number) => (n % 1000 === 0 ? `${n / 1000}K` : String(n));
 
@@ -26,6 +26,7 @@ const FIELDS: Field[] = [
   { id: "mergeAtTokens", label: "Merge at", description: "Merge all segments into one once their total exceeds this; a merge rewrites all notes into cache." },
   { id: "mergeTargetTokens", label: "Merge target", description: "Target length of the merged segment; must be below Merge at." },
   { id: "model", label: "Summary model", description: "Model that writes the notes. main = the session's main model at the time; a cheaper one costs less." },
+  { id: "modelThinking", label: "Summary thinking", description: "Thinking level for standalone summary calls (separate model, transcript fallback, and merge). default leaves the provider's own setting untouched; cached same-model replays keep the main request's thinking level so the prompt cache stays valid." },
   { id: "thinking", label: "Old thinking", description: "compaction: drop thinking from before the compaction point when compacting (most cache-stable); turn: drop thinking of finished turns after each turn (smallest, but rewrites cache every turn); keep: never drop." },
   { id: "cacheAnchor", label: "Notes cache anchor", description: "Put a cache breakpoint on the last note segment (Claude)." },
 ];
@@ -151,6 +152,7 @@ export async function openPanel(ctx: ExtensionCommandContext, onSaved: (cfg: Bud
         currentValue: display(cfg, f.id),
       };
       if (typeof DEFAULT_CONFIG[f.id] === "boolean") item.values = ["on", "off"];
+      else if (f.id === "modelThinking") item.values = [...MODEL_THINKING_LEVELS];
       else if (f.id === "thinking") item.values = [...THINKING_MODES];
       else if (f.id === "model") item.submenu = (current, close) => new ModelPicker(models, current, close, dim);
       else item.submenu = (current, close) => new NumberEditor(f.id, current, close, dim);

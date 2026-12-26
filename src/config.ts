@@ -6,6 +6,10 @@ import { MAX_SETTINGS_BYTES, readBoundedJson, retryWinBusy } from "./json-file.t
 
 export type ThinkingMode = "compaction" | "turn" | "keep";
 export const THINKING_MODES: readonly ThinkingMode[] = ["compaction", "turn", "keep"];
+export type ModelThinkingLevel = "default" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const MODEL_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
+  "default", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+];
 
 export interface BudgetConfig {
   /** Compaction: everything except the loop guard (the recall tool stays available for existing notes). */
@@ -42,6 +46,8 @@ export interface BudgetConfig {
   transportRetries: number;
   /** Summary model: "main" (the session's main model) or "provider/id". */
   model: string;
+  /** Thinking level for standalone summary calls (separate model, transcript fallback, merge). */
+  modelThinking: ModelThinkingLevel;
   thinking: ThinkingMode;
   /** Cache breakpoint on the last summary segment (Claude). */
   cacheAnchor: boolean;
@@ -66,6 +72,7 @@ export const DEFAULT_CONFIG: Readonly<BudgetConfig> = Object.freeze({
   minRetryRemainingMs: 0,
   transportRetries: 1,
   model: "main",
+  modelThinking: "default",
   thinking: "compaction",
   cacheAnchor: true,
 });
@@ -120,6 +127,9 @@ export function parseConfig(raw: unknown): ParsedConfig {
     } else if (key === "model") {
       if (typeof value === "string" && (value.trim() === "main" || value.includes("/"))) config.model = value.trim();
       else warnings.push(`"model" must be "main" or "provider/id"`);
+    } else if (key === "modelThinking") {
+      if (MODEL_THINKING_LEVELS.includes(value as ModelThinkingLevel)) config.modelThinking = value as ModelThinkingLevel;
+      else warnings.push(`"modelThinking" must be one of ${MODEL_THINKING_LEVELS.join(", ")}`);
     } else if (key === "thinking") {
       if (THINKING_MODES.includes(value as ThinkingMode)) config.thinking = value as ThinkingMode;
       else warnings.push(`"thinking" must be one of ${THINKING_MODES.join(", ")}`);

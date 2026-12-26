@@ -153,6 +153,7 @@ For a known model window `W`, Logbook reads Pi’s effective settings, preferrin
 | Field | Default | Description |
 |---|---|---|
 | `model` | `main` | Model that writes the notes: `main` is the session's main model at the time (under a virtual model, the physical model that answered last); or `provider/id`, e.g. a cheaper model |
+| `modelThinking` | `default` | Thinking level for standalone summary calls (separate model, transcript fallback, and merge): `default` (provider default), `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Cached same-model replays keep the main request's thinking level so the prompt cache stays valid |
 | `thinking` | `compaction` | See [Old thinking](#old-thinking) |
 | `cacheAnchor` | `true` | Cache breakpoint on the last note segment (Claude, Responses / Anthropic formats); skipped when the request already has 4 breakpoints, 1h TTL when the request uses one |
 

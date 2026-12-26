@@ -2,14 +2,14 @@
 // the history since the last compaction, a rewritten task card, and a merge of
 // all segments when they outgrow mergeAtTokens.
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { estimateTokens, findCutPoint, findTurnStartIndex, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { failureKind, NoteFailure, NoteJob, NotSent, type ModelCall } from "./job.ts";
 import { summarize, type Attempt } from "./attempts.ts";
 export type { ModelCall } from "./job.ts";
 import { sendOptions, prepareReplayWithReason, sameModel, type CaptureRejectReason, type ReplayRejectReason, type RequestSnapshot } from "./request-snapshot.ts";
 import { parseSections, recoverTailItems, type FormatIssue } from "./sections.ts";
-import type { BudgetConfig } from "./config.ts";
+import type { BudgetConfig, ModelThinkingLevel } from "./config.ts";
 import { estimateTextTokens, formatRanges, headTail, isNumbered, lastUserText, numberEntries, renderEntry, renderWithin, splitToFit, type Rendered, FULL_CAPS } from "./history.ts";
 import { DETAILS_KIND, latestState, quoteOuterTags, segmentText, summaryString, type BudgetDetails, type Segment } from "./state.ts";
 
@@ -60,17 +60,36 @@ export type CallModel = ((system: string, user: string, maxTokens: number, signa
 };
 
 /** Summary-model call through Pi's registry (request-time auth). */
-export function registryCaller(ctx: ExtensionContext, selected: Model<Api>, ref?: string): CallModel {
+export function registryCaller(ctx: ExtensionContext, selected: Model<Api>, ref?: string, modelThinking: ModelThinkingLevel = "default"): CallModel {
   return async (system, user, maxTokens, signal) => {
     // In particular a stale replay must not fall back via the previous host.
     const model = ref ? summaryModel(ctx, ref) : selected;
     if (!model) throw new NotSent("stale");
-    const registry = ctx.modelRegistry as unknown as { complete?: Complete };
-    if (typeof registry.complete !== "function") throw new NotSent("error");
+    const registry = ctx.modelRegistry as unknown as {
+      complete?: Complete;
+      streamSimple?: ExtensionContext["modelRegistry"]["streamSimple"];
+    };
     const context: Context = {
       systemPrompt: system,
       messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }],
     };
+    if (modelThinking !== "default") {
+      const reasoning = modelThinking === "off" || !model.reasoning ? undefined : modelThinking;
+      const base: ModelsSimpleStreamOptions = reasoning ? { cacheRetention: "none", reasoning } : { cacheRetention: "none" };
+      const options = sendOptions(model, context, base, "", maxTokens);
+      if (!options) throw new NotSent("window");
+      if (typeof registry.streamSimple === "function") {
+        const msg = await registry.streamSimple(model, context, {
+          ...options, cacheRetention: "none", disableContinuation: true, signal,
+        }).result();
+        return terminal(msg);
+      }
+      if (typeof registry.complete !== "function") throw new NotSent("error");
+      const { reasoning: _r, thinkingBudgets: _b, ...fallback } = options;
+      const msg = await registry.complete.call(registry, model, context, { ...fallback, cacheRetention: "none", signal });
+      return terminal(msg);
+    }
+    if (typeof registry.complete !== "function") throw new NotSent("error");
     const options = sendOptions(model, context, { cacheRetention: "none" }, "", maxTokens);
     if (!options) throw new NotSent("window");
     const msg = await registry.complete.call(registry, model, context, { ...options, cacheRetention: "none", signal });

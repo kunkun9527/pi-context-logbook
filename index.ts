@@ -204,7 +204,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       },
     })?.(plan);
     // The transcript is rendered to fit this budget (long tool outputs shortened first).
-    return { call: withInstructions(registryCaller(ctx, model, cfg.model)), reuse: replay && withInstructions(replay),
+    return { call: withInstructions(registryCaller(ctx, model, cfg.model, cfg.modelThinking)), reuse: replay && withInstructions(replay),
       replayReject,
       inputBudget: Math.min(400_000, Math.floor((model.contextWindow || 128_000) * 0.6)) };
   };
@@ -668,7 +668,8 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       const d = details(ctx);
       const usage = ctx.getContextUsage();
       const main = cfg.model === "main" ? summaryModel(ctx, "main") : undefined;
-      const modelLabel = cfg.model !== "main" ? cfg.model : `main (${main ? `${main.provider}/${main.id}` : "none yet"})`;
+      const modelLabel = (cfg.model !== "main" ? cfg.model : `main (${main ? `${main.provider}/${main.id}` : "none yet"})`) +
+        (cfg.modelThinking === "default" ? "" : ` (thinking: ${cfg.modelThinking})`);
       const budget = windowBudget(ctx);
       const narrowed = budget.trigger !== cfg.triggerTokens || budget.hard !== cfg.hardTokens;
       const exceptional = budget.hostReserve !== budget.reserve
