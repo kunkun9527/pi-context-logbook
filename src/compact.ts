@@ -423,6 +423,48 @@ export function tokensFrom(branch: SessionEntry[], entryId: string): number {
   return tokens;
 }
 
+/** Conservative *estimate* for retaining the original tail after a failed
+ * optional refinement; not a provider-specific tokenization guarantee.
+ * Unlike tokensFrom, this must include CJK-aware text and image allowance
+ * together (a chars/4 estimate alone can substantially undercount).
+ * Missing cut IDs mean unknown fit, not an empty tail. */
+export function estimateRetainedTokens(branch: SessionEntry[], entryId: string): number | undefined {
+  const start = branch.findIndex(e => e.id === entryId);
+  if (start < 0) return undefined;
+  const seq = numberEntries(branch);
+  const imageAllowance = (content: unknown) =>
+    Array.isArray(content) ? content.filter(p => p?.type === "image").length * 1600 : 0;
+  // System messages and context edits may carry content outside renderEntry's
+  // numbered transcript. Count their payload, avoiding raw image blobs.
+  const payloadEstimate = (value: unknown) => {
+    let imageTokens = 0;
+    const text = JSON.stringify(value, (_key, item) => {
+      if (item?.type === "image" && typeof item.data === "string") {
+        imageTokens += 1600;
+        return { type: "image" };
+      }
+      return item;
+    });
+    return estimateTextTokens(text ?? "") + imageTokens;
+  };
+  let tokens = 0;
+  for (const e of branch.slice(start)) {
+    if (e.type === "message" && e.message.role === "system") {
+      tokens += Math.max(estimateTokens(e.message), payloadEstimate(e.message)) + 8;
+    } else if (e.type === "context_edit" && e.replacement) {
+      // The original is already charged. Counting its replacement too is safe
+      // even on hosts that have not applied the edit to the branch projection.
+      tokens += payloadEstimate(e.replacement) + 8;
+    } else if (isNumbered(e)) {
+      const content = e.type === "custom_message" ? e.content :
+        e.type === "message" ? (e.message as { content?: unknown }).content : undefined;
+      const visible = estimateTextTokens(renderEntry(e, seq.get(e.id) ?? 0, FULL_CAPS)) + imageAllowance(content);
+      tokens += Math.max(e.type === "message" ? estimateTokens(e.message) : 0, visible) + 8;
+    }
+  }
+  return tokens;
+}
+
 /** Rough size of what the next request sends for this branch: the latest
  *  summary plus every message after its first kept entry, rendered in full.
  *  Independent of provider usage, which can be stale (e.g. a session that

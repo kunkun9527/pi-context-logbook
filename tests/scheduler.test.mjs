@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import extension from "../index.ts";
+import { estimateRetainedTokens, tokensFrom } from "../src/compact.ts";
 
 // Synthetic Pi with a registry that can ignore cancellation and reply late.
 const dir = mkdtempSync(join(tmpdir(), "logbook-scheduler-"));
@@ -15,7 +16,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const reply = (text = "<segment>note</segment><card>plan</card>") =>
   ({ stopReason: "stop", content: [{ type: "text", text }] });
 
-async function harness({ hardTokens = 40_000, complete, hooks, config = {} } = {}) {
+async function harness({ hardTokens = 40_000, complete, hooks, config = {}, settings } = {}) {
   writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({
     triggerTokens: 20_000, hardTokens, keepRecentTokens: 2_000, model: "fake/m", ...config,
   }));
@@ -24,6 +25,7 @@ async function harness({ hardTokens = 40_000, complete, hooks, config = {} } = {
     on(name, fn) { (events[name] ??= []).push(fn); },
     registerCommand() {},
     registerTool() {},
+    getSettings: () => settings,
     sendUserMessage(text) { state.resent = text; },
   }, hooks);
   const branch = Array.from({ length: 12 }, (_, i) => ({
@@ -522,9 +524,9 @@ test("cancelling an overflow during a background job cannot publish either resul
 });
 
 // Real extension handlers and shared attempt receipts; only the provider is synthetic.
-async function pendingCatchUp() {
+async function pendingCatchUp(options = {}) {
   const rows = [];
-  const h = await harness({ hooks: { onAttempt: r => rows.push(r) } });
+  const h = await harness({ ...options, hooks: { onAttempt: r => rows.push(r) } });
   await h.fire("agent_settled");
   h.branch.push(...h.branch.map(e => ({ ...e, id: "tail" + e.id })));
   h.calls[0].resolve({ ...reply("<segment>first cut</segment><card>keep</card>"), usage: usage(2) });
@@ -580,4 +582,37 @@ test("an optional catch-up cannot conceal a cancelled, stale or infeasible cut",
       assert.equal(h.calls.length, name === "SDK window" ? 3 : 2);
     });
   }
+});
+
+test("catch-up fallback uses CJK-aware retained tokens with Pi reserve, not just chars/4", async t => {
+  for (const char of ["a", "中"]) await t.test(char, async () => {
+    const { h } = await pendingCatchUp();
+    h.ctx.model = { ...h.model, contextWindow: 50_000 };
+    const tail = { ...h.branch[0], id: "large-tail", message: { ...h.branch[0].message, content: char.repeat(40_000) } };
+    h.branch.push(tail);
+    assert.ok(tokensFrom(h.branch, tail.id) < 50_000 - 16_384, "Pi's chars/4 would allow either tail");
+    h.calls[1].reject(new Error("synthetic model failure"));
+    await flush();
+    h.state.tokens = 0;
+    const value = await h.turn();
+    if (char === "a") assert.equal(value.entries[0].details.catchUpDeferred, "error");
+    else assert.equal(value, undefined);
+    assert.equal(h.calls.length, 2);
+  });
+});
+
+test("an impossible Pi reserve cannot authorize a failed catch-up's first cut", async () => {
+  const { h } = await pendingCatchUp({ settings: { compaction: { reserveTokens: 300_000 } } });
+  h.calls[1].reject(new Error("synthetic model failure"));
+  await flush();
+  h.state.tokens = 0;
+  assert.equal(await h.turn(), undefined, "the local scheduling fallback is not the host's usable window");
+});
+
+test("retained token estimate distinguishes missing boundaries and counts text plus each image", () => {
+  const tail = { id: "first", parentId: null, timestamp: "2026-12-26T00:00:00Z", type: "message", message: {
+    role: "user", content: [{ type: "text", text: "中".repeat(5_000) }, { type: "image", data: "AA==", mimeType: "image/png" }],
+  } };
+  assert.equal(estimateRetainedTokens([tail], "missing"), undefined);
+  assert.ok(estimateRetainedTokens([tail], tail.id) >= 6_600);
 });

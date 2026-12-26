@@ -10,7 +10,7 @@ import { NoteJob, NoteFailure, NoteSetupFailure, NotSent, publicFailureReason, t
 export type { Attempt, AttemptUsage } from "./src/attempts.ts";
 export { summarize as summarizeAttempts } from "./src/attempts.ts";
 export type { LogbookHooks } from "./src/job.ts";
-import { estimateBranchTokens, hasCompressibleGain, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
+import { estimateBranchTokens, estimateRetainedTokens, hasCompressibleGain, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
 import { loadConfig, type BudgetConfig } from "./src/config.ts";
 import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
@@ -19,7 +19,7 @@ import { registerLoopGuard } from "./src/loop-guard.ts";
 import { canDeferCatchUp, latestState, type BudgetDetails, type ReplayRejectReason } from "./src/state.ts";
 export { CAPTURE_REJECT_REASONS, REPLAY_REJECT_REASONS, type CaptureRejectReason, type ReplayRejectReason } from "./src/request-snapshot.ts";
 import { captureRequests } from "./src/request-snapshot.ts";
-import { buildView } from "./src/view.ts";
+import { buildView, OPENING_ASSISTANT, OPENING_USER } from "./src/view.ts";
 import { windowPolicy } from "./src/window-budget.ts";
 
 const TAG = "[context-logbook]";
@@ -235,9 +235,12 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       const active = new Set(pi.getActiveTools?.() ?? []);
       const tools = pi.getAllTools?.().filter(t => active.has(t.name)).map(({ name, description, parameters }) =>
         ({ name, description, parameters }));
-      const fixed = estimateTextTokens(ctx.getSystemPrompt?.() ?? "") + estimateTextTokens(tools?.length ? JSON.stringify(tools) : "");
-      const kept = tokensFrom(live, r.plan.firstKeptEntryId);
-      return kept + fixed + estimateTextTokens(r.out.summary) < windowBudget(ctx).usableWindow;
+      // Count the actual opening and allow for message/provider framing; the
+      // 1024-token packing margin matches the side-request fit check.
+      const fixed = estimateTextTokens(ctx.getSystemPrompt?.() ?? "") + estimateTextTokens(tools?.length ? JSON.stringify(tools) : "") +
+        estimateTextTokens(OPENING_USER) + estimateTextTokens(OPENING_ASSISTANT) + 1024;
+      const kept = estimateRetainedTokens(live, r.plan.firstKeptEntryId);
+      return kept !== undefined && kept + fixed + estimateTextTokens(r.out.summary) < windowBudget(ctx).hostUsableWindow;
     } catch { return false; } // Unknown fit must not install a fallback.
   };
 
