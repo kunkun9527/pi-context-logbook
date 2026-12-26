@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0] - 2026-12-26
+
+- Adapt effective background trigger and mid-run hard thresholds to the model's usable window after subtracting Pi's configured `compaction.reserveTokens` (including per-model `compaction.modelOverrides`), so 128K–272K models trigger background compaction ahead of the hard backstop while 1M defaults stay at 200K / 500K.
+- Render error-aware log excerpts (surfacing the first hidden diagnostic with its original line number) and structured JSON / NDJSON shape previews for oversized tool and bash outputs in note transcripts and default `recall`, without altering Pi's persisted original messages, `recall(..., full: true)`, or BM25 search indexing.
+- Separate live overflow recovery from running or ready background jobs, keep validated first-round cuts when an optional catch-up round fails safely (only when source validity, cancellation, and host window checks pass), and require segment merges to strictly reduce estimated size (picking the smaller of up to two valid candidates or deferring with `mergeDeferred = "no-gain"`).
+- Add dedicated task-card sections for verified facts/parameters and working artifacts, scale segment/card ceilings on spans above ~150K tokens, accept minor format variants (outer code fences, single-quoted sources, semicolon lists), and apply automatic foreground cooldown on `NotSent` failures too.
+- Bound settings reads to regular files up to 1 MiB, publish config updates via private random temp files (`0600`, `wx`) with atomic replace (plus bounded Windows file-lock retry), and protect new note bodies against stray outer wrapper tags without altering persisted legacy segment bytes.
+- Report session `recall` activity and latest committed compaction cut estimates in `/ctx-status`, and add offline guardrails for fixed prompt token budget, package manifest, dependencies, and published source hygiene.
+
 ## [0.4.5] - 2026-12-23
 
 - Keep every to-do the user explicitly asked for in the task card's next steps until it is done, cancelled, or replaced, even when a newer request is about something else. Improvements the user did not ask for and finished work stay out, and the card says "None — ready to respond." when nothing is open.
