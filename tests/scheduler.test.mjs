@@ -520,3 +520,64 @@ test("cancelling an overflow during a background job cannot publish either resul
   h.state.tokens = 0;
   assert.equal(await h.turn(), undefined);
 });
+
+// Real extension handlers and shared attempt receipts; only the provider is synthetic.
+async function pendingCatchUp() {
+  const rows = [];
+  const h = await harness({ hooks: { onAttempt: r => rows.push(r) } });
+  await h.fire("agent_settled");
+  h.branch.push(...h.branch.map(e => ({ ...e, id: "tail" + e.id })));
+  h.calls[0].resolve({ ...reply("<segment>first cut</segment><card>keep</card>"), usage: usage(2) });
+  await flush();
+  assert.equal(h.calls.length, 2);
+  return { h, rows };
+}
+
+test("failed optional catch-up retains the original cut and charges all attempts once", async t => {
+  for (const kind of ["format", "transient", "error"]) await t.test(kind, async () => {
+    const { h, rows } = await pendingCatchUp();
+    const fail = async (i) => {
+      if (kind === "format") h.calls[i].resolve({ ...reply("invalid"), usage: usage(3) });
+      else h.calls[i].reject(Object.assign(new Error("private"), { status: kind === "transient" ? 503 : 403, usage: usage(3) }));
+      await flush();
+    };
+    await fail(1);
+    if (kind !== "error") await fail(2); // One correction/one transport retry in the shared job.
+    const entry = (await h.manual()).compaction; // Must not retry the same failed catch-up at handoff.
+    assert.deepEqual(entry.details.segments.map(s => s.text), ["first cut"]);
+    assert.ok(h.branch.findIndex(e => e.id === entry.firstKeptEntryId) < 12, "all appended originals remain visible");
+    assert.equal(entry.details.catchUpDeferred, kind);
+    assert.equal(entry.details.usageSource, "sdk_normalized");
+    assert.equal(entry.usage.input, 2 + 3 * (rows.length - 1));
+    assert.equal(rows.length, kind === "error" ? 2 : 3);
+    assert.equal(h.calls.length, rows.length);
+    assert.equal(new Set(rows.map(r => r.job_id)).size, 1);
+    assert.ok(rows.slice(1).every(r => r.phase === "catchup" && r.error_kind === kind));
+  });
+});
+
+test("an optional catch-up cannot conceal a cancelled, stale or infeasible cut", async t => {
+  for (const name of ["SDK aborted", "SDK window", "changed source", "unsafe retained tail", "unsafe prompt", "unsafe before handoff", "session switch"]) {
+    await t.test(name, async () => {
+      const { h } = await pendingCatchUp();
+      if (name === "changed source") h.branch[0].message.content = "rewritten in place";
+      if (name === "unsafe retained tail") h.branch.push({ ...h.branch[0], id: "large", message: { ...h.branch[0].message, content: "x".repeat(900_000) } });
+      if (name === "unsafe prompt") h.ctx.getSystemPrompt = () => "x".repeat(900_000);
+      if (name === "session switch") await h.fire("session_tree");
+      if (name === "SDK aborted") h.calls[1].resolve({ ...reply(), stopReason: "aborted" });
+      else h.calls[1].reject(new Error(name === "SDK window" ? "context length exceeded" : "private"));
+      await flush();
+      if (name === "SDK window") {
+        // Existing bounded transcript repacking makes one smaller request;
+        // even if that also reports a window error, no old cut is installed.
+        assert.equal(h.calls.length, 3);
+        h.calls[2].reject(new Error("context length exceeded"));
+        await flush();
+      }
+      if (name === "unsafe before handoff") h.ctx.model = { ...h.model, contextWindow: 2_000 };
+      h.state.tokens = 0;
+      assert.equal(await h.turn(), undefined);
+      assert.equal(h.calls.length, name === "SDK window" ? 3 : 2);
+    });
+  }
+});

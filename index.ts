@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { RecallActivity } from "./src/activity.ts";
+import { summarize } from "./src/attempts.ts";
 import { applyAnchor } from "./src/anchor.ts";
 import { NoteJob, NoteFailure, NoteSetupFailure, NotSent, publicFailureReason, type LogbookHooks } from "./src/job.ts";
 export type { Attempt, AttemptUsage } from "./src/attempts.ts";
@@ -15,7 +16,7 @@ import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
 import { clearRecall, fetchRange, search } from "./src/recall.ts";
 import { registerLoopGuard } from "./src/loop-guard.ts";
-import { latestState, type BudgetDetails, type ReplayRejectReason } from "./src/state.ts";
+import { canDeferCatchUp, latestState, type BudgetDetails, type ReplayRejectReason } from "./src/state.ts";
 export { CAPTURE_REJECT_REASONS, REPLAY_REJECT_REASONS, type CaptureRejectReason, type ReplayRejectReason } from "./src/request-snapshot.ts";
 import { captureRequests } from "./src/request-snapshot.ts";
 import { buildView } from "./src/view.ts";
@@ -226,6 +227,20 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     return { source, budget, plan, out, from: plan.from, ms: Date.now() - started, rounds: 1, background: false };
   };
 
+  // Only a failed optional round needs this conservative placement check. Keep
+  // every original from the first cut; include the current prompt and tools.
+  const retainedFits = (ctx: ExtensionContext, r: Ready) => {
+    try {
+      const live = ctx.sessionManager.getBranch();
+      const active = new Set(pi.getActiveTools?.() ?? []);
+      const tools = pi.getAllTools?.().filter(t => active.has(t.name)).map(({ name, description, parameters }) =>
+        ({ name, description, parameters }));
+      const fixed = estimateTextTokens(ctx.getSystemPrompt?.() ?? "") + estimateTextTokens(tools?.length ? JSON.stringify(tools) : "");
+      const kept = tokensFrom(live, r.plan.firstKeptEntryId);
+      return kept + fixed + estimateTextTokens(r.out.summary) < windowBudget(ctx).usableWindow;
+    } catch { return false; } // Unknown fit must not install a fallback.
+  };
+
   /** One more round over the messages added after `r`'s cut while it was computed,
    *  if they outgrew keepRecentTokens + carryTokens; keeps the verbatim tail small. */
   const catchUp = async (ctx: ExtensionContext, branch: SessionEntry[], r: Ready, signal?: AbortSignal): Promise<Ready> => {
@@ -233,14 +248,29 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     // optional merge used the remaining time or attempts. The caller still
     // validates the cut and keeps every newer original message visible.
     if (r.budget.attempts.length >= r.budget.limit || !r.budget.hasRetryTime() ||
-        r.rounds > 1 || tokensFrom(branch, r.plan.firstKeptEntryId) <= cfg.keepRecentTokens + cfg.carryTokens) return r;
+        r.rounds > 1 || r.out.details.catchUpDeferred || tokensFrom(branch, r.plan.firstKeptEntryId) <= cfg.keepRecentTokens + cfg.carryTokens) return r;
     const plan = planCompaction(branch, cfg.keepRecentTokens, { firstKeptEntryId: r.plan.firstKeptEntryId, details: r.out.details });
     if (!plan) return r;
     const source = sourceOf(ctx, branch);
     lastAttempt = keyOf(source, plan);
     const started = Date.now();
-    const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source);
-    const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, r.budget, "catchup", false, replayReject);
+    let out: CompactOutcome;
+    try {
+      const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source);
+      out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, r.budget, "catchup", false, replayReject);
+    } catch (error) {
+      const reason = publicFailureReason(error);
+      if (signal?.aborted) throw new NoteFailure("aborted");
+      if (!valid(ctx, source) || !valid(ctx, r.source)) throw new NoteFailure("stale");
+      if (!canDeferCatchUp(reason)) throw error;
+      if (!retainedFits(ctx, r)) throw new NoteFailure("window");
+      // Content and cut stay exactly as first validated, but accounting now
+      // includes *every* SDK call, including unsuccessful refinement attempts.
+      const { usage, noteUsage, notesCacheRead, notesBreakdown } = summarize(r.budget.attempts, r.budget.sdkAttempts);
+      const details: BudgetDetails = { ...r.out.details, notesCacheRead, notesBreakdown,
+        usageSource: usage ? "sdk_normalized" : undefined, catchUpDeferred: reason };
+      return { ...r, ms: r.ms + Date.now() - started, out: { ...r.out, usage, noteUsage, details } };
+    }
     if (r.out.details.notesPath !== out.details.notesPath) out.details.notesPath = "mixed";
     if (!out.details.replayReject && r.out.details.replayReject && out.details.notesPath !== "main-cache") {
       out.details.replayReject = r.out.details.replayReject;
@@ -259,7 +289,8 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     const base = d.notesBreakdown
       ? `${d.notesPath ?? "unknown path"} · known-input cache read ${d.notesCacheRead === undefined ? "unknown" : d.notesCacheRead + "%"} · ${d.notesBreakdown}`
       : `${d.notesPath ?? "unknown path"} · cache read ${d.notesCacheRead === undefined ? "unknown" : `${d.notesCacheRead}%`}`;
-    return d.replayReject && d.notesPath !== "main-cache" ? `${base} · replay skipped (${d.replayReject})` : base;
+    const path = d.replayReject && d.notesPath !== "main-cache" ? `${base} · replay skipped (${d.replayReject})` : base;
+    return d.catchUpDeferred ? `${path} · catch-up deferred (${d.catchUpDeferred}); original tail kept` : path;
   };
 
   const notifyDone = (ctx: ExtensionContext, r: Ready) => {
@@ -309,7 +340,8 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   const takeReady = (ctx: ExtensionContext): Ready | undefined => {
     const r = ready;
     ready = undefined;
-    return r && valid(ctx, r.source) ? r : undefined;
+    // The main model or tail may change between background completion and handoff.
+    return r && valid(ctx, r.source) && (!r.out.details.catchUpDeferred || retainedFits(ctx, r)) ? r : undefined;
   };
 
   /** Wait for a running background job; resolves early if `signal` aborts. */
