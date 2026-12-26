@@ -29,12 +29,10 @@ Notes:
 - Do not enable it together with `billion-context-pi-lean`: both take over compaction.
 - It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
 
-## What’s new in 0.5.0
+## What’s new in 0.5.1
 
-- Background and mid-run thresholds now adapt to the model’s usable window after Pi’s `compaction.reserveTokens` (including `compaction.modelOverrides`), so 128K–272K models trigger background compaction instead of falling straight into mid-run backstops; 1M defaults stay at 200K / 500K.
-- Oversized tool and bash outputs in note transcripts and default `recall` now surface hidden first-error excerpts and structured JSON / NDJSON previews while keeping Pi’s original messages untouched.
-- Overflow recovery no longer waits on or reuses background jobs, optional catch-up failures safely retain valid first-round cuts when window checks pass, and segment merges only commit when they strictly shrink the notes.
-- Task cards keep verified facts/parameters and working artifacts, note ceilings scale on large spans, config saves use bounded atomic writes (with Windows lock retry), and `/ctx-status` now shows session `recall` and compaction cut stats.
+- Added `modelThinking` (**Summary thinking** in `/ctx-settings`) so you can pick the thinking level (`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) for standalone summary calls (separate model, transcript fallback, and merge); cached same-model replays still keep the main request’s level so the prompt cache stays valid.
+- Built on 0.5.0’s window-aware thresholds (aligned with Pi’s `compaction.reserveTokens`), error-aware and JSON/NDJSON tool output previews, isolated overflow recovery, safe catch-up fallback, net-gain merge gating, and `/ctx-status` recall stats.
 
 ## How it works
 

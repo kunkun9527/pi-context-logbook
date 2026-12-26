@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.1] - 2026-12-26
+
+- Add `modelThinking` setting (editable in `/ctx-settings` as **Summary thinking**, shown in `/ctx-status` when non-default) to configure the thinking level (`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) for standalone note calls (separate model, transcript fallback, and segment merge), while keeping cached same-model replays aligned with the main request's thinking level so the prompt cache stays valid.
+
 ## [0.5.0] - 2026-12-26
 
 - Adapt effective background trigger and mid-run hard thresholds to the model's usable window after subtracting Pi's configured `compaction.reserveTokens` (including per-model `compaction.modelOverrides`), so 128K–272K models trigger background compaction ahead of the hard backstop while 1M defaults stay at 200K / 500K.

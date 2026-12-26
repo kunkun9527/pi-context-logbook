@@ -29,12 +29,10 @@ pi install npm:pi-context-logbook
 - 不要和 `billion-context-pi-lean` 同时启用，两者都会接管压缩。
 - 扩展不改 Pi 的任何设置：在 `/ctx-settings` 里关掉 `compaction`，或者移除这个包，Pi 就回到自带的压缩。
 
-## 0.5.0 有哪些变化
+## 0.5.1 有哪些变化
 
-- 后台触发线和运行中兜底线现在会先扣除 Pi 的 `compaction.reserveTokens`（含按模型 `compaction.modelOverrides`）并按可用窗口自适应，让 128K–272K 模型也能在兜底前启动后台压缩；1M 窗口默认保持 200K / 500K 不变。
-- 笔记转录稿和默认 `recall` 面对超长工具或命令输出时，现在会优先摘录隐藏的首条报错上下文或输出 JSON / NDJSON 结构概要，同时不改动 Pi 保存的原始消息。
-- 溢出恢复不再等待或复用后台结果；可选追赶失败时在安全前提下保留有效首轮结果；分段合并只在严格缩小时提交，避免越合越大白打穿缓存。
-- 任务卡新增已核实事实/参数与中间产物栏，大跨度自动放宽笔记上限，配置改为有界原子保存（含 Windows 文件锁重试），`/ctx-status` 同步展示会话 `recall` 与压缩前后估算。
+- 新增 `modelThinking` 配置（可在 `/ctx-settings` 的 **Summary thinking** 中修改），支持为独立写笔记调用（独立模型、转录稿回退与分段合并）选择思考等级（`default` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；复用主请求提示缓存时仍沿用主请求等级，避免破坏缓存。
+- 包含 0.5.0 的全套加固：对齐 Pi `compaction.reserveTokens` 的跨窗口自适应阈值、错误感知与 JSON/NDJSON 工具预览、溢出隔离与安全追赶降级、严格净缩减合并门禁，以及 `/ctx-status` 中的 `recall` 统计。
 
 ## 工作原理
 
