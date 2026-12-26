@@ -1,5 +1,6 @@
 // Message numbering (#n), rough token estimates and plain-text rendering of
 // session entries for the summary model and for recall.
+import { quoteHeaders, toolPreview } from "./tool-preview.ts";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 /** Entries that carry a conversation message and get a #n number. */
@@ -47,17 +48,13 @@ export interface RenderCaps {
   text: number;
   /** Hint in the omission marker; defaults to pointing at recall. */
   note?: string;
+  /** Search indexes and replay locators keep their historical literal excerpt. */
+  literalToolCut?: boolean;
 }
 
 export const FULL_CAPS: RenderCaps = { tool: Infinity, args: Infinity, thinking: Infinity, text: Infinity };
 /** Smallest rendering the summary model gets; a transcript that does not fit even at this size is split. */
 const MIN_CAPS: RenderCaps = { tool: 150, args: 120, thinking: 0, text: 1500 };
-
-/** Header lines ("[#n user]") are the only source marker, so lines inside message
- *  content that look like one are quoted: a file cannot pose as a user message. */
-function quoteHeaders(text: string): string {
-  return text.replace(/^(?=\[#\d)/gm, "> ");
-}
 
 type Part = { type: string; text?: string; thinking?: string; name?: string; arguments?: unknown };
 
@@ -73,6 +70,7 @@ function partsText(content: unknown): string {
 /** One numbered entry as plain text, or "" for entries with nothing to show. */
 export function renderEntry(entry: SessionEntry, n: number, caps: RenderCaps): string {
   const body = (text: string, max: number) => quoteHeaders(headTail(text, max, caps.note));
+  const toolBody = (text: string) => caps.literalToolCut ? body(text, caps.tool) : toolPreview(text, caps.tool, caps.note);
   if (entry.type === "custom_message") return `[#${n} message:${entry.customType}]\n${body(partsText(entry.content), caps.text)}`;
   if (entry.type === "branch_summary") return `[#${n} branch summary]\n${body(entry.summary, caps.text)}`;
   if (entry.type !== "message") return "";
@@ -91,12 +89,12 @@ export function renderEntry(entry: SessionEntry, n: number, caps: RenderCaps): s
     }
     case "toolResult": {
       const err = m.isError ? " error" : "";
-      return `[#${n} tool result:${String(m.toolName)}${err}]\n${body(partsText(m.content), caps.tool)}`;
+      return `[#${n} tool result:${String(m.toolName)}${err}]\n${toolBody(partsText(m.content))}`;
     }
     case "bashExecution":
       // `!!cmd`: the user kept this output out of the model's context; keep it from the summary model and recall too.
       if (m.excludeFromContext) return "";
-      return `[#${n} user command]\n$ ${String(m.command)}\n${body(String(m.output ?? ""), caps.tool)}`;
+      return `[#${n} user command]\n$ ${String(m.command)}\n${toolBody(String(m.output ?? ""))}`;
     case "custom":
       return `[#${n} message:${String(m.customType)}]\n${body(partsText(m.content), caps.text)}`;
     default:
@@ -135,12 +133,12 @@ function shortenedAt(entries: SessionEntry[], seq: Map<string, number>, caps: Re
 
 /** Render with the largest caps that fit `maxTokens`, shrinking tool output first. */
 export function renderWithin(entries: SessionEntry[], seq: Map<string, number>, maxTokens: number, base: RenderCaps): Rendered {
-  const ladder: RenderCaps[] = [
-    base,
-    { ...base, tool: Math.min(base.tool, 1200), args: Math.min(base.args, 400), thinking: Math.min(base.thinking, 800) },
-    { ...base, tool: 400, args: 200, thinking: 300, text: Math.min(base.text, 4000) },
-    MIN_CAPS,
-  ];
+  const rung = (tool: number, args: number, thinking: number, text: number): RenderCaps => ({
+    ...base, tool: Math.min(tool, base.tool), args: Math.min(args, base.args),
+    thinking: Math.min(thinking, base.thinking), text: Math.min(text, base.text),
+  });
+  const min = rung(MIN_CAPS.tool, MIN_CAPS.args, MIN_CAPS.thinking, MIN_CAPS.text);
+  const ladder = [base, rung(1200, 400, 800, Infinity), rung(400, 200, 300, 4000), min];
   let text = "";
   for (const caps of ladder) {
     text = renderEntries(entries, seq, caps);
@@ -163,12 +161,15 @@ export function renderWithin(entries: SessionEntry[], seq: Map<string, number>, 
     }
     if (/[\uDC00-\uDFFF]/.test(text[start] ?? "")) start++;
   }
+  // The suffix starts on a fresh line. Do not promote a quoted or mid-line
+  // "[#n …]" in untrusted output into a source header at that new boundary.
+  if (start > 0 && !/[\r\n\u2028\u2029]/.test(text[start - 1]!) && /^\[#\d/.test(text.slice(start, start + 3))) start++;
   let offset = 0;
-  const shortened = new Set(shortenedAt(entries, seq, MIN_CAPS, base));
+  const shortened = new Set(shortenedAt(entries, seq, min, base));
   for (const e of entries) {
     const n = seq.get(e.id);
     if (n === undefined) continue;
-    const rendered = renderEntry(e, n, MIN_CAPS);
+    const rendered = renderEntry(e, n, min);
     if (!rendered) continue;
     if (offset < start) shortened.add(n);
     offset += rendered.length + 2; // renderEntries joins nonempty bodies with two LFs.

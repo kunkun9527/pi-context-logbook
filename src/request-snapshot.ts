@@ -414,7 +414,7 @@ export function prepareReplayWithReason(snapshot: RequestSnapshot, model: Model<
     if (position === undefined) return { ok: false, reason: "source-map-missing" };
     if (position <= previous) return { ok: false, reason: "source-map-order" };
     previous = position;
-    const [header, ...body] = renderEntry(e, n, { tool: 44, args: 24, thinking: 0, text: 44 }).split("\n");
+    const [header, ...body] = renderEntry(e, n, { literalToolCut: true, tool: 44, args: 24, thinking: 0, text: 44 }).split("\n");
     const role = header?.match(/^\[#\d+ ([^\]]+)\]/)?.[1] ?? message.role;
     rows.push(`#${n} @${position} ${role} ${JSON.stringify(Array.from(body.join(" ").replace(/\s+/g, " ")).slice(0, 36).join(""))}`);
   }

@@ -17,7 +17,7 @@ export function tokenize(text: string): string[] {
 
 // Large caps so keywords in the middle of long outputs are still found; the
 // head/tail cut only guards against pathological multi-MB entries.
-const INDEX_CAPS: RenderCaps = { tool: 200_000, args: 50_000, thinking: 50_000, text: 200_000 };
+const INDEX_CAPS: RenderCaps = { literalToolCut: true, tool: 200_000, args: 50_000, thinking: 50_000, text: 200_000 };
 
 interface Doc {
   id: number;
@@ -76,7 +76,7 @@ export function search(branch: SessionEntry[], query: string, limit: number, ses
 
 const INLINE_TOKENS = 12_000;
 const MAX_ENTRIES = 300;
-// Default per-message cut (chars, head and tail kept): one long tool output
+// Default per-message preview (chars): one long tool output
 // costs ~1.5K tokens of English instead of its full size; full: true lifts it.
 const FULL_HINT = "call recall again with full: true for the complete text";
 const RECALL_CAPS: RenderCaps = { tool: 6_000, args: 3_000, thinking: 3_000, text: 6_000, note: FULL_HINT };
