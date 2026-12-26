@@ -8,9 +8,9 @@ pi-context-logbook is a Pi extension that compacts the context of long sessions.
 
 ## A background compaction, step by step
 
-1. **Trigger.** At the end of a turn (`agent_settled`), or of a step during a run (`turn_end`), a background job starts if context usage ≥ `triggerTokens` (default 200K).
+1. **Trigger.** At the end of a turn (`agent_settled`), or of a step during a run (`turn_end`), a background job starts if context usage ≥ `triggerTokens` (default 200K on a 1M window; see the effective limits below).
 2. **Compute.** The summary model writes the notes without blocking anything: you can keep typing and a run keeps going.
-3. **Catch up if needed.** Messages added while the notes were computed stay verbatim after the switch. If they exceed `keepRecentTokens` + `carryTokens` (default 5K + 4K), one more round first summarizes them on top of the result not yet switched in, so the kept tail stays small and the first request after the switch rewrites little cache. Only one round is made.
+3. **Catch up if needed.** Messages added while the notes were computed stay verbatim after the switch. If they exceed `keepRecentTokens` + `carryTokens` (default 5K + 4K), one more round first summarizes them on top of the result not yet switched in, so the kept tail stays small and the first request after the switch rewrites little cache. Only one round is made. If this optional pass fails, the first result can still be used when its source and cancellation checks pass and the notes plus retained tail fit the available window. Failed attempts remain in the job accounting.
 4. **Switch in at the next safe point.**
    - Idle: at once through `ctx.compact()`. The result is ready, so this takes no model call.
    - During a run of tool calls: at the end of the next step, written as that step's boundary entry. The run continues and the next request uses the compacted context. `ctx.compact()` is never called during a run, because Pi aborts the run first.
@@ -42,19 +42,19 @@ Pass each event once to the named export `summarizeAttempts(rows)` as a single l
 | Case | When | Does anything wait? | If the summary model fails |
 |---|---|---|---|
 | Background | See above | No | Notice; not retried for a minute |
-| Backstop | End of a step at `hardTokens` (default 500K, also capped at 75% of the main model's window) | Waits for a running background job; with no usable result, compacts in place right then | Notice; the run continues |
+| Backstop | End of a step at the effective hard threshold (default 500K on a 1M window) | Waits for a running background job; with no usable result, compacts in place right then | Notice; the run continues |
 | Manual `/compact [instructions]` | When you run it | Yes | Notice; nothing is compacted |
 | Pi's threshold compaction | Pi's own threshold; needs Pi's `compaction.enabled` set to true | Yes | Notice; nothing is compacted |
 | Overflow | The request no longer fits the window; needs Pi's `compaction.enabled` set to true | Yes | Use the remaining job budget; only a live, uncancelled overflow may fall back to Pi’s own summary |
-| Session open | Before the first message after opening or resuming a session, if the estimated size ≥ `triggerTokens` | Yes: compacts, then sends | Notice; nothing is compacted |
+| Session open | Before the first message after opening or resuming a session, if the estimated size ≥ the effective background trigger | Yes: compacts, then sends | Notice; nothing is compacted |
 | Idle (`idleCompact`, off by default) | Pi idle for `idleMinutes` (default 29) after a turn, with usage ≥ `idleMinTokens`; TUI and RPC modes only | No one is there | Notice; nothing is compacted |
 
 Pi can report `Command cancelled.` without the underlying reason. The extension's failure notice includes a fixed category such as `(format)` (invalid sections or citations), `(window)`, `(deadline)` or `(budget)`, never the raw reply or exception. `(unchanged-cut)` means the same cut was already attempted: add material or use `/compact` with instructions.
 
 All of these go through this extension's summary model. Details:
 
-- **Background results** are never used for overflow (which needs the smallest tail now) or for `/compact` with instructions (which the result has not seen).
-- **Overflow**: if the recent messages fill the keep size, only 2K is kept instead. Only one overflow case remains: a single step that adds more than "window − `hardTokens`" (for example, one parallel read of many large files). With a 1M window this margin is 500K.
+- **Overflow and custom instructions do not wait for or use background results.** A live overflow discards pending background work and attempts a fresh transcript without replay. A previous normal attempt at the same cut does not block this recovery, but another identical automatic overflow is not a new note job.
+- **Overflow**: if the recent messages fill the keep size, only 2K is kept instead. A single step can still exceed the remaining window before the next scheduling event; estimates are not a guarantee that a provider request fits.
 - **Session open**: the extension estimates what will actually be sent (latest notes + all original messages after them). This covers cases where the usage recorded by Pi no longer reflects the real content, such as old sessions folded by billion-context-pi-lean, which regain their full original text once lean is disabled.
 - **Idle**: the benefit is a small first request when you come back; the cost is possibly compacting a session you will not continue. If the timer fires late because the computer slept, it does not compact (the cache has most likely expired).
 
@@ -67,7 +67,7 @@ Why most of it is read from cache:
 - **Segments are append-only.** Each compaction turns "the previously kept tail + history added since" into one new segment at the end; everything before it stays byte-identical.
 - **The task card comes last.** It is rewritten on every compaction without touching the cache of earlier segments. Key files include skill, plan, or instruction files the work still follows, so they can be reread. Separate sections keep exact facts and parameters already verified, and the paths of working artifacts already created, so the work is not repeated.
 - **A fixed opening comes first.** Some Claude proxies move Pi's system prompt after the content of the first user message. If the notes were the first message, every compaction would force the system prompt to be rewritten into cache, so a constant pair of opening messages (about 20 tokens) sits before the notes. Measured: cache hits on the first request after compaction rose from 26%–39% to 85%–88%; see [VERIFY.md](VERIFY.md).
-- **Merging is rare.** Once the segments total more than `mergeAtTokens`, all of them are merged into one (`mergeTargetTokens`). A merge rewrites all notes into cache.
+- **Merging is rare.** Above `mergeAtTokens`, the job may try to consolidate the segments. Only a validated result strictly smaller than the original estimate is accepted. If both candidates qualify, the smaller one wins. If neither qualifies, the original bytes and IDs are retained. A successful merge rewrites the notes prefix.
 
 ## How the notes are written
 
@@ -84,7 +84,7 @@ New note bodies quote only reserved `<history-segment>` and `<task-card>` tag de
 ## Fetching the originals: `recall`
 
 - `recall({ query })`: search all original messages on the current branch (BM25, Chinese segmented into words) and return numbers and snippets.
-- `recall({ from, to })`: return the original text of `#from–#to`. Each long message is cut to its head and tail (tool output and text at 6,000 chars, tool arguments and thinking at 3,000), with a marker saying how much was omitted; add `full: true` for the uncut text. If the result is still over the limit, it is written to a temp file and the path is returned.
+- `recall({ from, to })`: return the original text of `#from–#to`. Long tool and bash output gets a bounded preview (6,000 characters by default). Plain logs keep head/tail and, where space permits, the first intervening error with its line number. JSON and NDJSON can show structure and samples instead. Single JSON documents above the parser’s 2 Mi-character cap fall back to a text preview. Large NDJSON can still show an exact nonblank-line count and explicitly marked samples; these do not validate every record. Add `full: true` to bypass previews. Search still indexes source text, not the structural summary. If the result is still over the limit, it is written to a temp file and the path is returned.
 - The tool description asks the model to fetch the smallest range it needs and to `query` first when unsure of the numbers.
 
 `/ctx-status` counts recall calls, keyword searches, range fetches, and fetches that actually returned at least one message removed by the most recent cut at the time of that call. Each such fetch counts once, regardless of the number of messages returned. It also compares estimated visible text tokens immediately before and after the last committed compaction, excluding system and tool definitions; this is not billed usage. Counters are local to the current visit to a session branch and reset on a session or tree switch or shutdown.
@@ -105,7 +105,7 @@ Argument key order is ignored. A refusal ends the run only if every call in that
 
 ## Configuration
 
-Settings live in `~/.pi/agent/context-logbook.json` and are edited through `/ctx-settings`.
+Settings live in `~/.pi/agent/context-logbook.json` and are edited through `/ctx-settings`. Saving publishes a complete replacement from a private same-directory temporary file. Concurrent saves publish whole snapshots (last rename wins); this is not a cross-process merge of individual fields. Missing settings use defaults; malformed, non-regular or oversized files (over 1 MiB) are not loaded.
 
 | Command | Does |
 |---|---|
@@ -124,11 +124,13 @@ Settings live in `~/.pi/agent/context-logbook.json` and are edited through `/ctx
 
 | Field | Default | Description |
 |---|---|---|
-| `triggerTokens` | `200000` | Start background compaction at this usage |
-| `hardTokens` | `500000` | Mid-run backstop: at this usage wait for the background job or compact between steps; also capped at 75% of the main model's window; must be ≥ `triggerTokens` |
+| `triggerTokens` | `200000` | Configured background trigger; capped as described below |
+| `hardTokens` | `500000` | Configured mid-run backstop; must be ≥ `triggerTokens` |
 | `idleCompact` | `false` | Idle compaction switch |
 | `idleMinutes` | `29` | Minutes idle before compacting |
 | `idleMinTokens` | `60000` | No idle compaction below this usage |
+
+For a known model window `W`, Logbook reads Pi’s effective settings, preferring the exact `provider/id` reserve override to `compaction.reserveTokens` (default 16,384). On older hosts without a settings projection it combines the global and project settings. Let `U` be the window after reserving space. The hard ceiling `C` is the smaller of 75% of `W` and 7/8 of `U`; the effective hard limit is the lower of the configured value and `C`. The background trigger is no higher than 2/3 of `C` and stays strictly below that hard limit. Lower user settings within these bounds are preserved. At 128,000 with the default reserve the effective pair is 64,000/96,000; at 1,000,000 it remains 200,000/500,000. `/ctx-status` shows the effective values. If Pi’s reserve leaves fewer than three tokens, it also identifies the invalid host budget: only the local scheduler substitutes a reserve of at most one quarter of the window; this does not create usable host space or justify accepting a deferred catch-up.
 
 **What is kept verbatim**
 

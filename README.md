@@ -64,11 +64,13 @@ Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-setti
 | Field | Default | Description |
 | --- | --- | --- |
 | `compaction` | `true` | Main switch. When off, Pi's own compaction is used; existing notes and `recall` still work |
-| `triggerTokens` | `200000` | Start background compaction at this usage |
-| `hardTokens` | `500000` | Mid-run backstop, also capped at 75% of the main model's window |
+| `triggerTokens` | `200000` | Background trigger; smaller model windows can lower it |
+| `hardTokens` | `500000` | Mid-run backstop; leaves room for Pi’s reserved tokens and background work |
 | `keepRecentTokens` | `5000` | Recent messages kept after compaction |
 | `model` | `main` | Model that writes the notes: `main` (the session's main model) or `provider/id` |
 | `thinking` | `compaction` | When old thinking is dropped: `compaction`, `turn` or `keep` |
+
+At 1M context the defaults stay 200K/500K. On smaller windows, check the effective thresholds in `/ctx-status`. Long tool output in note transcripts and non-full recall gets a bounded preview; `recall({from, full: true})` still fetches the original.
 
 All fields: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#configuration).
 
