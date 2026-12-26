@@ -21,7 +21,7 @@ export interface Segment {
   shortened?: number[];
 }
 
-export const MERGE_DEFERRED_REASONS = ["budget", "deadline", "length", "error", "empty", "format", "tool", "transient", "window"] as const;
+export const MERGE_DEFERRED_REASONS = ["no-gain", "budget", "deadline", "length", "error", "empty", "format", "tool", "transient", "window"] as const;
 
 export interface BudgetDetails {
   kind: typeof DETAILS_KIND;

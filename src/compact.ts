@@ -577,29 +577,41 @@ ${excerpt}`;
 
   let merged = false;
   let mergeDeferred: BudgetDetails["mergeDeferred"];
-  if (segments.length > 1 && sumTokens(segments) > cfg.mergeAtTokens) {
+  const originalTokens = segments.length > 1 ? sumTokens(segments) : 0;
+  if (segments.length > 1 && originalTokens > cfg.mergeAtTokens) {
     const from = segments[0]!.from;
     const to = segments[segments.length - 1]!.to;
     const mixedOmission = segments.some(s => s.mixedOmission);
     const shortened = segments.flatMap((s) => s.shortened ?? []);
-    // This is an optimization of already validated coverage. Share the job's
-    // deadline and request budget, but never replace good notes with a failed
-    // merge response. If only the refinement fails, retain the first merge.
+    // Refinement is optional. Keep the original prefix and ID sequence untouched
+    // until a validated candidate beats the incumbent on estimated note tokens.
+    let best: Segment | undefined;
+    let bestTokens = originalTokens;
     for (let pass = 0; pass < 2; pass++) {
       if (signal?.aborted) throw new NoteFailure("aborted");
       if (job.attempts.length >= job.limit) { mergeDeferred = "budget"; break; }
       if (!job.hasRetryTime()) { mergeDeferred = "deadline"; break; }
       try {
-        const { parts: second } = await callTagged(job, "merge", "transcript", call, mergePrompt(cfg, segments), outputBudget(cfg.mergeTargetTokens), ["segment"], from, to, to, signal, urgent);
-        const text = second[0]!;
-        segments = [{ id: nextId++, from, to, text, merged: true, ...(mixedOmission && { mixedOmission }), ...(shortened.length ? { shortened } : {}) }];
-        merged = true;
-        if (estimateTextTokens(text) <= cfg.mergeTargetTokens * 1.5) break;
+        const { parts } = await callTagged(job, "merge", "transcript", call, mergePrompt(cfg, best ? [best] : segments), outputBudget(cfg.mergeTargetTokens), ["segment"], from, to, to, signal, urgent);
+        const text = parts[0]!;
+        const tokens = estimateTextTokens(text);
+        if (tokens < bestTokens) {
+          best = { id: nextId, from, to, text, merged: true, ...(mixedOmission && { mixedOmission }), ...(shortened.length ? { shortened } : {}) };
+          bestTokens = tokens;
+        }
+        if (tokens <= cfg.mergeTargetTokens * 1.5) break;
       } catch (e) {
         if (signal?.aborted || !(e instanceof NoteFailure) || e.kind === "aborted" || e.kind === "stale") throw e;
         mergeDeferred = e.kind;
         break;
       }
+    }
+    if (best) {
+      segments = [best];
+      nextId++;
+      merged = true;
+    } else {
+      mergeDeferred ??= "no-gain";
     }
   }
   if (signal?.aborted) throw new NoteFailure("aborted");

@@ -79,3 +79,41 @@ test("ordinary merge shares the deadline and keeps segment and merge ledger rows
     ["segment", "ok", 81000], ["merge", "ok", 90000],
   ]);
 });
+
+const { estimateTextTokens } = await import("../src/history.ts");
+const { isBudgetDetails } = await import("../src/state.ts");
+const baseline = estimateTextTokens(prior.text) + estimateTextTokens("#2 new note");
+const candidate = (tokens, ch) => ch.repeat(tokens * 4);
+for (const [label, a, b, winner] of [
+  ["first beats a larger refinement", 500, 600, 0],
+  ["tie keeps first", 500, 500, 0],
+  ["smaller refinement wins", 600, 500, 1],
+  ["first has no gain but refinement gains", baseline + 1, baseline - 1, 1],
+  ["strict gain excludes ties with original", baseline + 2, baseline, null],
+  ["two expanding candidates preserve original", baseline + 10, baseline + 1, null],
+]) {
+  test("net merge gain: " + label, async () => {
+    const texts = [candidate(a, "a"), candidate(b, "b")];
+    const job = new NoteJob(cfg);
+    let index = -1;
+    const out = await runCompaction(plan, cfg, async () => {
+      if (++index === 0) return segment;
+      return { text: "<segment>" + texts[index - 1] + "</segment>" };
+    }, 100000, undefined, undefined, job);
+    assert.deepEqual(job.attempts.map(row => [row.phase, row.outcome]), [
+      ["segment", "ok"], ["merge", "ok"], ["merge", "ok"],
+    ]);
+    assert.equal(isBudgetDetails(out.details), true);
+    assert.equal(out.merged, winner !== null);
+    if (winner !== null) {
+      assert.equal(out.details.mergeDeferred, undefined);
+      assert.deepEqual(out.details.segments, [{ id: 3, from: 1, to: 2, merged: true, text: texts[winner] }]);
+      assert.equal(out.details.nextId, 4);
+    } else {
+      assert.equal(out.details.mergeDeferred, "no-gain");
+      assert.equal(out.details.segments[0], prior);
+      assert.deepEqual(out.details.segments[1], { id: 2, from: 2, to: 2, text: "#2 new note" });
+      assert.equal(out.details.nextId, 3);
+    }
+  });
+}
