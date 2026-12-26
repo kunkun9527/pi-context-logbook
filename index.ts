@@ -73,6 +73,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   // Retain only one opaque key, not a branch or the model response. An
   // explicit new /compact instruction supersedes an automatic request.
   let lastAttempt: string | undefined;
+  // Overflow forbids replay and background reuse. A normal attempt at the same
+  // cut is not an overflow attempt; a repeated identical overflow still is.
+  let lastOverflow: string | undefined;
   const sourceOf = (ctx: ExtensionContext, branch: SessionEntry[]): Source => ({
     session: ctx.sessionManager.getSessionId(), generation, length: branch.length, digest: digest(branch),
   });
@@ -205,9 +208,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     if (!plan) throw new NoteSetupFailure("no-older-history");
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
-    if (!customInstructions && key === lastAttempt) throw new NoteSetupFailure("unchanged-cut");
+    if (!customInstructions && key === (overflow ? lastOverflow : lastAttempt)) throw new NoteSetupFailure("unchanged-cut");
     const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source, overflow, customInstructions);
     lastAttempt = key;
+    if (overflow) lastOverflow = key;
     const started = Date.now();
     const budget = new NoteJob(cfg, hooks);
     const out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, budget, "segment", urgent, replayReject);
@@ -286,7 +290,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     retryAfter = 0;
     foregroundRetryAfter = -Infinity;
     foregroundFailures = 0;
-    lastAttempt = undefined;
+    lastAttempt = lastOverflow = undefined;
     const old = foreground;
     foreground = undefined;
     compacting = undefined;
@@ -386,7 +390,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     try {
       if (stale()) return { cancel: true };
       let r: Ready | undefined;
-      if (!custom) {
+      if (!custom && !overflow) {
         if (job) await waitJob(signal);
         if (stale()) {
           if (foreground === ctrl) cancelBackground();

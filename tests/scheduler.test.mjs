@@ -475,3 +475,48 @@ test("known disconnects cannot bypass opt-out, the attempt cap, deadline, cancel
     });
   }
 });
+
+test("live overflow takes its own standalone cut, independent of a running or ready background job", async t => {
+  for (const running of [true, false]) {
+    await t.test(running ? "running" : "ready", async () => {
+      const rows = [];
+      const h = await harness({ hooks: { onAttempt: r => rows.push(r) } });
+      await h.fire("agent_settled");
+      if (!running) {
+        h.calls[0].resolve(reply("<segment>background</segment><card>old</card>"));
+        await flush();
+      }
+      const pending = h.manual(undefined, "overflow");
+      await flush();
+      assert.equal(h.calls.length, 2, "the same cut now needs a standalone overflow request without waiting");
+      h.calls[1].resolve(reply("<segment>overflow</segment><card>new</card>"));
+      assert.deepEqual((await pending).compaction.details.segments.map(s => s.text), ["overflow"]);
+      if (running) h.calls[0].resolve(reply("<segment>late</segment><card>old</card>"));
+      await flush();
+      assert.deepEqual(rows.map(r => r.transport), ["transcript", "transcript"]);
+      assert.notEqual(rows[0].job_id, rows[1].job_id);
+      assert.equal(rows.filter(r => r.error_kind === "aborted").length, running ? 1 : 0);
+      const notices = observeUI(h);
+      assert.equal(await h.manual(undefined, "overflow"), undefined, "live unchanged overflow yields to Pi");
+      assert.match(notices.at(-1).text, /unchanged-cut/);
+      h.state.tokens = 0;
+      assert.equal(await h.turn(), undefined, "no stale background handoff");
+      assert.equal(h.calls.length, 2);
+    });
+  }
+});
+
+test("cancelling an overflow during a background job cannot publish either result or hand off to Pi", async () => {
+  const h = await harness();
+  await h.fire("agent_settled");
+  const ctrl = new AbortController();
+  const pending = h.manual(ctrl, "overflow");
+  await flush();
+  assert.equal(h.calls.length, 2);
+  ctrl.abort();
+  h.calls[0].resolve(reply());
+  h.calls[1].resolve(reply());
+  assert.deepEqual(await pending, { cancel: true });
+  h.state.tokens = 0;
+  assert.equal(await h.turn(), undefined);
+});
