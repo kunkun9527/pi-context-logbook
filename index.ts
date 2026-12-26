@@ -19,6 +19,7 @@ import { latestState, type BudgetDetails, type ReplayRejectReason } from "./src/
 export { CAPTURE_REJECT_REASONS, REPLAY_REJECT_REASONS, type CaptureRejectReason, type ReplayRejectReason } from "./src/request-snapshot.ts";
 import { captureRequests } from "./src/request-snapshot.ts";
 import { buildView } from "./src/view.ts";
+import { windowPolicy } from "./src/window-budget.ts";
 
 const TAG = "[context-logbook]";
 const STATUS_KEY = "context-logbook";
@@ -66,6 +67,8 @@ function status(ctx: ExtensionContext, phase: "background" | "foreground" | "han
 export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: () => number = () => performance.now()) {
   const activity = new RecallActivity();
   let cfg: BudgetConfig = loadConfig().config;
+  const windows = windowPolicy(() => pi.getSettings?.());
+  const windowBudget = (ctx: ExtensionContext) => windows.budget(cfg, ctx.model, ctx.cwd);
   // The loop guard is part of this extension: it runs only while compaction is on.
   const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
   const resetLoopGuard = registerLoopGuard(pi, () => loopGuardOn(cfg));
@@ -132,6 +135,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     invalidate();
     preparing = false;
     reload(ctx);
+    windows.reset();
     showStatus(ctx);
     checkOnFirstInput = true;
     clearRecall();
@@ -323,14 +327,13 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     });
   };
 
-  const startBackground = (ctx: ExtensionContext, why: string) => {
+  const startBackground = (ctx: ExtensionContext, why: string, budget = windowBudget(ctx)) => {
     if (foreground || job || ready || Date.now() < retryAfter || monotonicNow() < foregroundRetryAfter) return;
     const branch = ctx.sessionManager.getBranch();
     const plan = planCompaction(branch, cfg.keepRecentTokens);
     if (!plan) return;
-    const window = ctx.model?.contextWindow ?? 0;
     const tokens = ctx.getContextUsage()?.tokens ?? 0;
-    const nearWindow = window > 0 && tokens >= Math.floor(window * 0.75);
+    const nearWindow = tokens >= budget.nearWindow;
     if (!nearWindow && !hasCompressibleGain(plan, cfg.carryTokens)) return;
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
@@ -431,8 +434,8 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   pi.on("turn_end", async (event, ctx) => {
     if (!cfg.compaction || compacting || foreground || ctx.signal?.aborted || event.outcome !== "completed") return;
     const tokens = ctx.getContextUsage()?.tokens;
-    const window = ctx.model?.contextWindow ?? 0;
-    const hard = Math.min(cfg.hardTokens, window > 0 ? Math.floor(window * 0.75) : Infinity);
+    const budget = windowBudget(ctx);
+    const { hard, trigger } = budget;
     let r = takeReady(ctx);
     if (!r && tokens != null && tokens >= hard) {
       // Distinct cuts can arrive each turn; exact-plan deduplication alone cannot
@@ -455,7 +458,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
         }
         if (!r) {
           const branch = ctx.sessionManager.getBranch();
-          const nearWindow = window > 0 && tokens >= Math.floor(window * 0.75);
+          const nearWindow = tokens >= budget.nearWindow;
           const candidate = planCompaction(branch, cfg.keepRecentTokens) ?? planCompaction(branch, 2_000);
           if (!candidate || (!nearWindow && !hasCompressibleGain(candidate, cfg.carryTokens))) return;
           if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting (mid-run ${k(tokens)} ≥ ${k(hard)})…`);
@@ -488,7 +491,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       foregroundFailures = 0;
       return { entries: [...event.entries, compactionEntry(r)] };
     }
-    if (tokens != null && tokens >= cfg.triggerTokens) startBackground(ctx, `mid-run ${k(tokens)} ≥ ${k(cfg.triggerTokens)}`);
+    if (tokens != null && tokens >= trigger) startBackground(ctx, `mid-run ${k(tokens)} ≥ ${k(trigger)}`, budget);
   });
 
   // A compaction from elsewhere (manual, Pi's own, another branch) makes a pending result stale.
@@ -550,8 +553,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     if (job) return;
     const tokens = ctx.getContextUsage()?.tokens;
     if (tokens == null) return;
-    if (tokens >= cfg.triggerTokens) {
-      startBackground(ctx, `${k(tokens)} ≥ ${k(cfg.triggerTokens)}`);
+    const budget = windowBudget(ctx);
+    if (tokens >= budget.trigger) {
+      startBackground(ctx, `${k(tokens)} ≥ ${k(budget.trigger)}`, budget);
       return;
     }
     if (!cfg.idleCompact || tokens < cfg.idleMinTokens || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
@@ -577,7 +581,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     checkOnFirstInput = false;
     if (!cfg.compaction || compacting || foreground || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
     const tokens = estimateBranchTokens(ctx.sessionManager.getBranch());
-    if (tokens < cfg.triggerTokens) return;
+    if (tokens < windowBudget(ctx).trigger) return;
     const content = event.images?.length ? [{ type: "text" as const, text: event.text }, ...event.images] : event.text;
     const epoch = inputEpoch;
     const session = ctx.sessionManager.getSessionId();
@@ -630,8 +634,13 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       const usage = ctx.getContextUsage();
       const main = cfg.model === "main" ? summaryModel(ctx, "main") : undefined;
       const modelLabel = cfg.model !== "main" ? cfg.model : `main (${main ? `${main.provider}/${main.id}` : "none yet"})`;
+      const budget = windowBudget(ctx);
+      const narrowed = budget.trigger !== cfg.triggerTokens || budget.hard !== cfg.hardTokens;
+      const exceptional = budget.hostReserve !== budget.reserve
+        ? `; Pi reserve ${budget.hostReserve} leaves no schedulable window, local reserve ${budget.reserve}` : "";
+      const adjustment = narrowed ? ` (narrowed from ${cfg.triggerTokens}/${cfg.hardTokens}; usable ${budget.usableWindow}, reserve ${budget.reserve}${exceptional})` : exceptional;
       const lines = [
-        `compaction: ${cfg.compaction ? "on" : "off"} · loop guard: ${loopGuardOn(cfg) ? "on" : "off"} · trigger ${cfg.triggerTokens} · keep recent ${cfg.keepRecentTokens} · model ${modelLabel} · thinking ${cfg.thinking}`,
+        `compaction: ${cfg.compaction ? "on" : "off"} · loop guard: ${loopGuardOn(cfg) ? "on" : "off"} · trigger ${budget.trigger} · hard ${budget.hard}${adjustment} · keep recent ${cfg.keepRecentTokens} · model ${modelLabel} · thinking ${cfg.thinking}`,
         `current context: ${usage?.tokens ?? "unknown"} tokens`,
       ];
       lines.push(...activity.lines(ctx.sessionManager.getBranch()));
