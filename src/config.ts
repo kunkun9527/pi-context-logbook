@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { MAX_SETTINGS_BYTES, readBoundedJson } from "./json-file.ts";
+import { MAX_SETTINGS_BYTES, readBoundedJson, retryWinBusy } from "./json-file.ts";
 
 export type ThinkingMode = "compaction" | "turn" | "keep";
 export const THINKING_MODES: readonly ThinkingMode[] = ["compaction", "turn", "keep"];
@@ -182,7 +182,7 @@ export function saveConfigField(key: keyof BudgetConfig, value: unknown, path = 
     } finally {
       closeSync(fd); // release the handle before replacing on Windows
     }
-    renameSync(tmp, path);
+    retryWinBusy(() => renameSync(tmp, path));
     published = true;
   } finally {
     // Remove only a temp file whose exclusive create succeeded.
