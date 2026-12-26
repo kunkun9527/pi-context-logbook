@@ -90,6 +90,13 @@ export const SUMMARY_HEADER =
 export const SEGMENT_OPEN = "<history-segment";
 export const CARD_OPEN = "<task-card";
 
+/** New bodies only: quote the delimiter of an actual reserved tag, not
+ * arbitrary code or angle brackets. Never re-escape persisted notes during
+ * rendering: those bytes are part of the session's replay cache prefix. */
+export function quoteOuterTags(body: string): string {
+  return body.replace(/<(?=\/?(?:history-segment|task-card)(?:[\s/>]))/gi, "&lt;");
+}
+
 export function segmentText(s: Segment): string {
   const note = s.shortened?.length
     ? `\n[The summary model saw these messages only shortened; recall them before relying on their exact details: ${formatRanges(s.shortened)}]`

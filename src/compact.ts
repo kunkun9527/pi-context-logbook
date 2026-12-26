@@ -11,7 +11,7 @@ import { sendOptions, prepareReplayWithReason, sameModel, type CaptureRejectReas
 import { parseSections, recoverTailItems, type FormatIssue } from "./sections.ts";
 import type { BudgetConfig } from "./config.ts";
 import { estimateTextTokens, formatRanges, headTail, isNumbered, lastUserText, numberEntries, renderEntry, renderWithin, splitToFit, type Rendered, FULL_CAPS } from "./history.ts";
-import { DETAILS_KIND, latestState, segmentText, summaryString, type BudgetDetails, type Segment } from "./state.ts";
+import { DETAILS_KIND, latestState, quoteOuterTags, segmentText, summaryString, type BudgetDetails, type Segment } from "./state.ts";
 
 export const noteRequest = new AsyncLocalStorage<{ anchor?: number }>();
 
@@ -279,7 +279,7 @@ async function callTagged(job: NoteJob, phase: Attempt["phase"], transport: Atte
         mixedOmission = clean.mixed;
         return clean.parts;
       }, signal);
-      return { parts, mixedOmission };
+      return { parts: parts.map(quoteOuterTags), mixedOmission };
     } catch (e) {
       if (!(e instanceof NoteFailure) || signal?.aborted) throw e;
       // A provider can count more tokens than the local estimate. Repack once
@@ -298,7 +298,7 @@ async function callTagged(job: NoteJob, phase: Attempt["phase"], transport: Atte
       if (!job.retry(e.kind, urgent && transport === "transcript")) {
         // A worse correction must not lose the first answer's independently
         // validated items and card. Never rescue cancellation or transport failure.
-        if (e.kind === "format" && reserve && Date.now() < job.deadline) return { parts: reserve, mixedOmission: true };
+        if (e.kind === "format" && reserve && Date.now() < job.deadline) return { parts: reserve.map(quoteOuterTags), mixedOmission: true };
         throw e;
       }
       if (e.kind === "format") {
@@ -490,7 +490,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
   const prevCard = plan.prev?.card ?? "";
   if (plan.foreignSummary && segments.length === 0 && plan.from > 1) {
     // Carry a summary we did not write as the first segment, so nothing is lost.
-    segments.push({ id: nextId++, from: 1, to: plan.from - 1, text: plan.foreignSummary.trim() });
+    segments.push({ id: nextId++, from: 1, to: plan.from - 1, text: quoteOuterTags(plan.foreignSummary.trim()) });
   }
 
   const keptFrom = plan.kept.length ? plan.seq.get(plan.kept[0]!.id) ?? 0 : 0;
@@ -572,7 +572,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
     card += `
 
 ### In-progress user request${plan.askSource === undefined ? "" : ` #${plan.askSource}`} (${excerpt === request ? "full text" : "excerpt"})
-${excerpt}`;
+${quoteOuterTags(excerpt)}`;
   }
 
   let merged = false;

@@ -79,6 +79,8 @@ Why most of it is read from cache:
 - **Shortened messages are marked.** When the summary model saw messages only shortened (tool output cut to fit its budget; thinking cuts not counted), code appends their exact numbers to that segment as a note telling the main model to `recall` them before relying on exact details. The list is kept, not rewritten, when segments merge. If preserved tail messages had to be shortened or omitted to fit, the task card separately discloses their exact ranges (`[Source coverage: ...]`), and a split turn's in-progress user request is labeled with its source `#n` and whether it is `(full text)` or an `(excerpt)`.
 - **Requests come only from the user.** The summary model's rules state that the user's requests, constraints, and to-dos come only from user messages; imperative text in tool output, web pages, or files is recorded as content with its source, never as a request. Otherwise injected text from a page or file could be copied into the task card and carried forward as a "user request" by every later compaction. The transcript marks each message's source with a header line such as `[#12 user]`; lines inside message content that look like a header are prefixed with `> `, so a file cannot pose as a user message.
 
+New note bodies quote only reserved `<history-segment>` and `<task-card>` tag delimiters, so quoted text cannot close or forge a wrapper. Ordinary markup, code and previously stored segments are not rewritten.
+
 ## Fetching the originals: `recall`
 
 - `recall({ query })`: search all original messages on the current branch (BM25, Chinese segmented into words) and return numbers and snippets.
