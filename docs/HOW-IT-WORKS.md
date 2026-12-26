@@ -85,6 +85,8 @@ Why most of it is read from cache:
 - `recall({ from, to })`: return the original text of `#from–#to`. Each long message is cut to its head and tail (tool output and text at 6,000 chars, tool arguments and thinking at 3,000), with a marker saying how much was omitted; add `full: true` for the uncut text. If the result is still over the limit, it is written to a temp file and the path is returned.
 - The tool description asks the model to fetch the smallest range it needs and to `query` first when unsure of the numbers.
 
+`/ctx-status` counts recall calls, keyword searches, range fetches, and fetches that actually returned at least one message removed by the most recent cut at the time of that call. Each such fetch counts once, regardless of the number of messages returned. It also compares estimated visible text tokens immediately before and after the last committed compaction, excluding system and tool definitions; this is not billed usage. Counters are local to the current visit to a session branch and reset on a session or tree switch or shutdown.
+
 ## Old thinking
 
 Claude's thinking is signed and cannot be rewritten; it can only be kept or dropped whole. Once dropped, its decisions and conclusions have already been carried into the notes by the summary model. Measured (claude-opus-5-5): dropping thinking from finished turns raises no error, billed input drops by the full (hidden) thinking, and later requests hit the cache as usual.
@@ -107,7 +109,7 @@ Settings live in `~/.pi/agent/context-logbook.json` and are edited through `/ctx
 |---|---|
 | `/compact [instructions]` | Compact now; the extension intercepts it via `session_before_compact`, so the summary uses this extension's summary model. Optional text is passed on as extra instructions for this compaction only; the summary model is told not to record it as a request or to-do unless it states one for the ongoing work |
 | `/ctx-settings` | Open the settings panel |
-| `/ctx-status` | Show the current notes and budget |
+| `/ctx-status` | Show the current notes, budget and recall statistics |
 
 **Switches**
 

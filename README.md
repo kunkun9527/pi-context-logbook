@@ -53,7 +53,7 @@ Between two compactions the prefix (system prompt, a fixed opening and the notes
 | --- | --- |
 | `/compact [instructions]` | Compact now, also with the notes model; extra text applies to this compaction only |
 | `/ctx-settings` | Open the settings panel |
-| `/ctx-status` | Show the current notes, budget and settings |
+| `/ctx-status` | Show the current notes, budget, recall usage and estimated savings from the last cut |
 
 If `/compact` says `Command cancelled.`, check the Logbook notice. For example, `(format)` means invalid note sections or source numbers. `Nothing to compact (session too small)` is a separate check Pi can make **before** it calls Logbook. See [how the two settings differ](docs/HOW-IT-WORKS.md#relation-to-pis-own-compaction).
 

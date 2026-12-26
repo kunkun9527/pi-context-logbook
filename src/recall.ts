@@ -81,7 +81,7 @@ const MAX_ENTRIES = 300;
 const FULL_HINT = "call recall again with full: true for the complete text";
 const RECALL_CAPS: RenderCaps = { tool: 6_000, args: 3_000, thinking: 3_000, text: 6_000, note: FULL_HINT };
 
-export function fetchRange(branch: SessionEntry[], from: number, to: number, sessionId: string, full = false): string {
+export function fetchRange(branch: SessionEntry[], from: number, to: number, sessionId: string, full = false, onRendered?: (n: number) => void): string {
   const seq = numberEntries(branch);
   const total = seq.size;
   if (total === 0) return "The current branch has no messages.";
@@ -93,7 +93,7 @@ export function fetchRange(branch: SessionEntry[], from: number, to: number, ses
     const n = seq.get(e.id);
     if (n === undefined || n < a || n > b) continue;
     const text = renderEntry(e, n, full ? FULL_CAPS : RECALL_CAPS);
-    if (text) parts.push(text);
+    if (text) { parts.push(text); onRendered?.(n); }
   }
   const body = parts.join("\n\n");
   const clipped = b < Math.max(from, to) ? `\n\n(Returned up to #${b} only: at most ${MAX_ENTRIES} messages per call, or end of branch #${total}.)` : "";

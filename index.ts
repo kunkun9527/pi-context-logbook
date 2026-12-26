@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { RecallActivity } from "./src/activity.ts";
 import { applyAnchor } from "./src/anchor.ts";
 import { NoteJob, NoteFailure, NoteSetupFailure, NotSent, publicFailureReason, type LogbookHooks } from "./src/job.ts";
 export type { Attempt, AttemptUsage } from "./src/attempts.ts";
@@ -63,6 +64,7 @@ function status(ctx: ExtensionContext, phase: "background" | "foreground" | "han
 }
 
 export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: () => number = () => performance.now()) {
+  const activity = new RecallActivity();
   let cfg: BudgetConfig = loadConfig().config;
   // The loop guard is part of this extension: it runs only while compaction is on.
   const loopGuardOn = (c: BudgetConfig) => c.compaction && c.loopGuard;
@@ -133,11 +135,13 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     showStatus(ctx);
     checkOnFirstInput = true;
     clearRecall();
+    activity.reset(ctx.sessionManager.getBranch());
     requests.start(ctx);
   });
   pi.on("session_shutdown", async () => {
     inputEpoch++;
     clearRecall();
+    activity.reset();
     requests.close();
     invalidate();
   });
@@ -496,6 +500,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   });
   pi.on("session_tree", async (_e, ctx) => {
     inputEpoch++;
+    activity.reset(ctx.sessionManager.getBranch());
     clearRecall();
     requests.clear();
     invalidate();
@@ -602,9 +607,18 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const branch = ctx.sessionManager.getBranch();
       let text: string;
-      if (params.from !== undefined) text = fetchRange(branch, params.from, params.to ?? params.from, ctx.sessionManager.getSessionId(), params.full === true);
-      else if (params.query?.trim()) text = search(branch, params.query, params.limit ?? 8, ctx.sessionManager.getSessionId());
-      else text = "Provide query, or from (optionally with to).";
+      activity.total++;
+      if (params.from !== undefined) {
+        activity.ranges++;
+        const cut = activity.cut(branch);
+        let hit = false;
+        text = fetchRange(branch, params.from, params.to ?? params.from, ctx.sessionManager.getSessionId(), params.full === true,
+          cut && (n => { if (n >= cut.from && n <= cut.to) hit = true; }));
+        if (hit) activity.hits++;
+      } else if (params.query?.trim()) {
+        activity.queries++;
+        text = search(branch, params.query, params.limit ?? 8, ctx.sessionManager.getSessionId());
+      } else text = "Provide query, or from (optionally with to).";
       return { content: [{ type: "text", text }], details: undefined };
     },
   });
@@ -620,6 +634,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
         `compaction: ${cfg.compaction ? "on" : "off"} · loop guard: ${loopGuardOn(cfg) ? "on" : "off"} · trigger ${cfg.triggerTokens} · keep recent ${cfg.keepRecentTokens} · model ${modelLabel} · thinking ${cfg.thinking}`,
         `current context: ${usage?.tokens ?? "unknown"} tokens`,
       ];
+      lines.push(...activity.lines(ctx.sessionManager.getBranch()));
       if (d) {
         for (const s of d.segments) lines.push(`  segment ${s.id} #${s.from}–#${s.to}${s.merged ? " (merged)" : ""} ~${estimateTextTokens(s.text)} tokens`);
         lines.push(`  task card ~${estimateTextTokens(d.card)} tokens`);
