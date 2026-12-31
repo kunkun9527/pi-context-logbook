@@ -27,7 +27,7 @@ The main payload hook runs again for a replay, including Logbook's cache anchor.
 
 ## Budgets and host accounting
 
-In `context-logbook.json`, `maxAttempts` (default 8, range 1–64), `jobTimeoutMs` (180000, 100–1800000) and `transportRetries` (1, 0–3) apply once per job, including fallback, chunks, catch-up and merging. There is one format correction in total. An unchanged cut is not automatically restarted. A manual request with new instructions is a new job. The request sent to Pi uses the output and thinking limits checked against the model and estimated window. An impossible request is not sent.
+In `context-logbook.json`, `maxAttempts` (default 8, range 1–64), `jobTimeoutMs` (180000, 100–1800000) and `transportRetries` (1, 0–3) apply once per job, including fallback, chunks, catch-up and merging. There is one format correction in total. An unchanged cut is not automatically restarted. Explicitly running `/compact` again permits a new job even without additional instructions. The request sent to Pi uses the output and thinking limits checked against the model and estimated window. An impossible request is not sent.
 
 Recognized premature stream closures count as transient transport failures even when the SDK only supplies an error message. A retry resends the current prompt (including its correction, if any), within the same job limits. Partial streamed output is never accepted as a note.
 
@@ -49,7 +49,7 @@ Pass each event once to the named export `summarizeAttempts(rows)` as a single l
 | Session open | Before the first message after opening or resuming a session, if the estimated size ≥ the effective background trigger | Yes: compacts, then sends | Notice; nothing is compacted |
 | Idle (`idleCompact`, off by default) | Pi idle for `idleMinutes` (default 29) after a turn, with usage ≥ `idleMinTokens`; TUI and RPC modes only | No one is there | Notice; nothing is compacted |
 
-Pi can report `Command cancelled.` without the underlying reason. The extension's failure notice includes a fixed category such as `(format)` (invalid sections or citations), `(window)`, `(deadline)` or `(budget)`, never the raw reply or exception. `(unchanged-cut)` means the same cut was already attempted: add material or use `/compact` with instructions.
+Pi can report `Command cancelled.` without the underlying reason. The extension's failure notice includes a fixed category such as `(format)` (invalid sections or citations), `(window)`, `(deadline)` or `(budget)`, never the raw reply or exception. `(unchanged-cut)` means the same cut was already attempted: an automatic attempt was skipped; run `/compact` to retry.
 
 All of these go through this extension's summary model. Details:
 

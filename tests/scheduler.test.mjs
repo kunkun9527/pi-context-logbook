@@ -375,7 +375,7 @@ test("invalid note sources produce safe failure notices without changing cancell
     assert.equal(level, path === "manual" || path === "overflow" ? "error" : "warning");
     assert.equal(text.includes("falling back"), path === "overflow");
     if (path === "manual") {
-      assert.deepEqual(await h.manual(), { cancel: true });
+      assert.deepEqual(await h.manual(undefined, "threshold"), { cancel: true });
       assert.match(notices[1].text, /\(unchanged-cut\)/);
       assert.equal(h.calls.length, 2);
     }
@@ -615,4 +615,33 @@ test("retained token estimate distinguishes missing boundaries and counts text p
   } };
   assert.equal(estimateRetainedTokens([tail], "missing"), undefined);
   assert.ok(estimateRetainedTokens([tail], tail.id) >= 6_600);
+});
+
+test("explicit compact without instructions retries a previously failed identical cut, RPC and TUI", async () => {
+  for (const mode of ["rpc", "tui"]) {
+    let valid = false;
+    const h = await harness({ complete: async () => valid ? reply() : reply("malformed") });
+    const notices = observeUI(h);
+    h.ctx.mode = mode;
+    assert.deepEqual(await h.manual(), { cancel: true });
+    assert.equal(h.calls.length, 2);
+    valid = true;
+    assert.deepEqual(await h.manual(undefined, "threshold"), { cancel: true });
+    assert.equal(h.calls.length, 2, "no automatic new budget");
+    assert.ok((await h.manual()).compaction);
+    assert.equal(h.calls.length, 3);
+    assert.match(notices[0].text, /format/);
+  }
+});
+
+test("a provider stop emits a safe reason; an explicit abort remains quiet", async () => {
+  const h = await harness({ complete: async () => ({ ...reply(), stopReason: "aborted" }) });
+  const notices = observeUI(h);
+  assert.deepEqual(await h.manual(), { cancel: true });
+  assert.match(notices[0].text, /summary request stopped/);
+  const ctrl = new AbortController();
+  ctrl.abort();
+  assert.deepEqual(await h.manual(ctrl), { cancel: true });
+  assert.equal(notices.length, 1);
+  assert.equal(h.calls.length, 1);
 });

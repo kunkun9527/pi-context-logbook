@@ -54,7 +54,7 @@ const digest = (branch: SessionEntry[]) => createHash("sha256").update(JSON.stri
 function failureLabel(reason: ReturnType<typeof publicFailureReason>): string {
   if (reason === "format") return "(format): invalid note sections or source numbers";
   if (reason === "model-unavailable") return "(model-unavailable): choose a summary model in /ctx-settings";
-  if (reason === "unchanged-cut") return "(unchanged-cut): add new material or pass instructions to /compact";
+  if (reason === "unchanged-cut") return "(unchanged-cut): automatic retry skipped; run /compact to try again";
   return `(${reason})`;
 }
 
@@ -212,12 +212,12 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   /** Plan and write a compaction now. Throws with a readable message.
    *  `urgent` (overflow / mid-run): if the kept recent part leaves nothing to
    *  summarize, keep less; recover incomplete answers inside the same budget. */
-  const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string, overflow = false): Promise<Ready> => {
+  const compactNow = async (ctx: ExtensionContext, branch: SessionEntry[], urgent: boolean, signal?: AbortSignal, customInstructions?: string, overflow = false, explicitRetry = false): Promise<Ready> => {
     const plan = planCompaction(branch, cfg.keepRecentTokens) ?? (urgent ? planCompaction(branch, 2_000) : undefined);
     if (!plan) throw new NoteSetupFailure("no-older-history");
     const source = sourceOf(ctx, branch);
     const key = keyOf(source, plan);
-    if (!customInstructions && key === (overflow ? lastOverflow : lastAttempt)) throw new NoteSetupFailure("unchanged-cut");
+    if (!explicitRetry && !customInstructions && key === (overflow ? lastOverflow : lastAttempt)) throw new NoteSetupFailure("unchanged-cut");
     const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source, overflow, customInstructions);
     lastAttempt = key;
     if (overflow) lastOverflow = key;
@@ -443,7 +443,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       }
       if (!r) {
         cancelBackground();
-        r = await compactNow(ctx, event.branchEntries, overflow, signal, custom, overflow);
+        // Pi also calls our automatic ctx.compact() handoffs "manual". Only a
+        // fresh external request grants a new attempt budget at the identical cut.
+        const explicitRetry = event.reason === "manual" && !compacting;
+        r = await compactNow(ctx, event.branchEntries, overflow, signal, custom, overflow, explicitRetry);
       }
       if (stale()) return { cancel: true };
       notifyDone(ctx, r);
@@ -451,7 +454,13 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       if (stale()) return { cancel: true };
       return { compaction: { ...compaction, tokensBefore: event.preparation.tokensBefore } };
     } catch (e) {
-      if (stale() || (e instanceof NoteFailure && e.kind === "aborted")) return { cancel: true };
+      if (stale()) return { cancel: true };
+      if (e instanceof NoteFailure && e.kind === "aborted") {
+        // A provider can stop its own stream without Pi/the user aborting the hook.
+        status(ctx, "foreground", "aborted", Date.now() - started);
+        if (ctx.hasUI) ctx.ui.notify(`${TAG} compaction failed (aborted): summary request stopped before completion; retry /compact`, "error");
+        return { cancel: true };
+      }
       // Only a live overflow may fall back to Pi's own compaction.
       const reason = publicFailureReason(e);
       status(ctx, "foreground", reason, Date.now() - started);
