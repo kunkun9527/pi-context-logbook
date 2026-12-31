@@ -645,3 +645,23 @@ test("a provider stop emits a safe reason; an explicit abort remains quiet", asy
   assert.equal(notices.length, 1);
   assert.equal(h.calls.length, 1);
 });
+
+test("Logbook's first-input handoff is not an explicit retry even when Pi labels it manual", async () => {
+  let valid = false;
+  const h = await harness({ complete: async () => valid ? reply() : reply("malformed") });
+  const notices = observeUI(h);
+  for (const e of h.branch) e.message.content = "a".repeat(12_000);
+  assert.deepEqual(await h.manual(), { cancel: true });
+  assert.equal(h.calls.length, 2);
+  valid = true;
+  let handoff;
+  h.ctx.compact = options => { handoff = h.manual().then(r => { options.onError(new Error("Compaction cancelled")); return r; }); };
+  assert.deepEqual(await h.fire("input", { text: "send once" }), { action: "handled" });
+  assert.deepEqual(await handoff, {cancel:true});
+  await flush();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.state.resent, "send once");
+  assert.match(notices.at(-1).text, /unchanged-cut/);
+  assert.ok((await h.manual()).compaction);
+  assert.equal(h.calls.length, 3);
+});
