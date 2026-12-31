@@ -29,10 +29,11 @@ Notes:
 - Do not enable it together with `billion-context-pi-lean`: both take over compaction.
 - It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
 
-## What’s new in 0.5.1
+## What’s new in 0.5.2
 
-- Added `modelThinking` (**Summary thinking** in `/ctx-settings`) so you can pick the thinking level (`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) for standalone summary calls (separate model, transcript fallback, and merge); cached same-model replays still keep the main request’s level so the prompt cache stays valid.
-- Built on 0.5.0’s window-aware thresholds (aligned with Pi’s `compaction.reserveTokens`), error-aware and JSON/NDJSON tool output previews, isolated overflow recovery, safe catch-up fallback, net-gain merge gating, and `/ctx-status` recall stats.
+- Explicit manual `/compact` calls can now retry a previously failed cut without adding new messages or instructions, while automatic threshold compactions and first-input handoffs stay deduplicated on unchanged cuts.
+- Provider-side aborted summary streams now emit a clear error notice instead of cancelling silently, while explicit user cancellations remain quiet.
+- Includes 0.5.1’s configurable `modelThinking` (**Summary thinking** in `/ctx-settings`) and 0.5.0’s window-aware thresholds, error-aware/JSON tool previews, isolated overflow recovery, net-gain merge gating, and `/ctx-status` recall stats.
 
 ## How it works
 

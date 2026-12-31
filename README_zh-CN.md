@@ -29,10 +29,11 @@ pi install npm:pi-context-logbook
 - 不要和 `billion-context-pi-lean` 同时启用，两者都会接管压缩。
 - 扩展不改 Pi 的任何设置：在 `/ctx-settings` 里关掉 `compaction`，或者移除这个包，Pi 就回到自带的压缩。
 
-## 0.5.1 有哪些变化
+## 0.5.2 有哪些变化
 
-- 新增 `modelThinking` 配置（可在 `/ctx-settings` 的 **Summary thinking** 中修改），支持为独立写笔记调用（独立模型、转录稿回退与分段合并）选择思考等级（`default` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；复用主请求提示缓存时仍沿用主请求等级，避免破坏缓存。
-- 包含 0.5.0 的全套加固：对齐 Pi `compaction.reserveTokens` 的跨窗口自适应阈值、错误感知与 JSON/NDJSON 工具预览、溢出隔离与安全追赶降级、严格净缩减合并门禁，以及 `/ctx-status` 中的 `recall` 统计。
+- 手动执行 `/compact` 在上次压缩失败后，现在可以直接在同一切点重试（无需追加新消息或附带额外指令）；自动阈值触发与首次输入接管仍保持同切点去重，避免重复调用。
+- 区分摘要模型服务端自行中断流与用户主动中止：服务端中断会给出明确错误提示便于重试，用户主动中止保持静默。
+- 包含 0.5.1 的 `modelThinking`（`/ctx-settings` 中的 **Summary thinking**）以及 0.5.0 的跨窗口自适应阈值、错误感知与 JSON/NDJSON 工具预览、溢出隔离、严格净缩减合并门禁和 `/ctx-status` 统计。
 
 ## 工作原理
 

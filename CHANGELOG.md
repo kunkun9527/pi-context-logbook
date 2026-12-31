@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.2] - 2026-12-31
+
+- Allow explicit manual `/compact` retries on an unchanged cut (even without extra instructions) after a previous compaction failure, while keeping automatic threshold triggers and first-input handoffs deduplicated on identical cuts.
+- Distinguish provider-side stream aborts (`stopReason: "aborted"`) from external `AbortSignal` cancellations during foreground compaction, surfacing a clear error notice (`compaction failed (aborted): summary request stopped before completion; retry /compact`) instead of cancelling silently.
+
 ## [0.5.1] - 2026-12-26
 
 - Add `modelThinking` setting (editable in `/ctx-settings` as **Summary thinking**, shown in `/ctx-status` when non-default) to configure the thinking level (`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) for standalone note calls (separate model, transcript fallback, and segment merge), while keeping cached same-model replays aligned with the main request's thinking level so the prompt cache stays valid.
