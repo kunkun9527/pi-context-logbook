@@ -30,9 +30,11 @@ export interface ModelCall {
 
 export class NoteFailure extends Error {
   readonly kind: Failure;
-  constructor(kind: Failure) {
+  readonly providerStopped: boolean;
+  constructor(kind: Failure, providerStopped = false) {
     super(`summary segment/merge failed: ${kind}`);
     this.kind = kind;
+    this.providerStopped = providerStopped;
   }
 }
 
@@ -199,7 +201,7 @@ export class NoteJob {
     this.sdkAttempts.push(sdkRow);
     this.attempts.push(row);
     try { void Promise.resolve(this.observe?.(row, ctrl.signal, sdkRow.usage)).catch(() => {}); } catch { /* observer isolation */ }
-    if (kind) throw new NoteFailure(kind);
+    if (kind) throw new NoteFailure(kind, kind === "aborted" && !signal?.aborted && !ctrl.signal.aborted);
     return parts!;
   }
 }

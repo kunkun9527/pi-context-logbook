@@ -662,8 +662,8 @@ ${quoteOuterTags(excerpt)}`;
         }
         if (tokens <= cfg.mergeTargetTokens * 1.5) break;
       } catch (e) {
-        if (signal?.aborted || !(e instanceof NoteFailure) || e.kind === "aborted" || e.kind === "stale") throw e;
-        mergeDeferred = e.kind;
+        if (signal?.aborted || !(e instanceof NoteFailure) || e.kind === "stale" || (e.kind === "aborted" && !e.providerStopped)) throw e;
+        mergeDeferred = e.kind === "aborted" ? "provider-aborted" : e.kind;
         break;
       }
     }

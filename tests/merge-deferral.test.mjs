@@ -21,7 +21,7 @@ const plan = { prev: { segments: [prior], nextId: 2, card: "old" }, entries: [en
 const segment = { text: "<segment>#2 new note</segment><card>new card</card>" };
 const merged = { text: "<segment>#1–#2 " + "merged ".repeat(500) + "</segment>" };
 
-for (const scenario of ["floor", "budget", "deadline", "malformed", "second-fails", "external-abort", "stale"]) {
+for (const scenario of ["floor", "budget", "deadline", "malformed", "second-fails", "external-abort", "stale", "provider-abort"]) {
   test("optional merge: " + scenario, async t => {
     let now = 1000;
     t.mock.method(Date, "now", () => now);
@@ -38,6 +38,7 @@ for (const scenario of ["floor", "budget", "deadline", "malformed", "second-fail
       if (scenario === "deadline") now = job.deadline;
       if (scenario === "stale") throw new NoteFailure("stale");
       if (scenario === "external-abort") ctrl.abort();
+      if (scenario === "provider-abort") return { text: "", failure: "aborted" };
       if (scenario === "second-fails" && calls === 2) return merged;
       return { text: "<segment>#999 outside</segment>" };
     }, 100000, ctrl.signal, undefined, job);
@@ -48,7 +49,7 @@ for (const scenario of ["floor", "budget", "deadline", "malformed", "second-fail
     const out = await run;
     assert.equal(out.details.card, "new card");
     assert.equal(job.attempts.length, calls);
-    assert.equal(out.details.mergeDeferred, ({ floor: "deadline", budget: "budget", deadline: "deadline" })[scenario] ?? "format");
+    assert.equal(out.details.mergeDeferred, ({ floor: "deadline", budget: "budget", deadline: "deadline", "provider-abort": "provider-aborted" })[scenario] ?? "format");
     if (scenario === "second-fails") {
       assert.equal(out.merged, true);
       assert.equal(out.details.segments.length, 1);

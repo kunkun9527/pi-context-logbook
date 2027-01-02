@@ -21,9 +21,9 @@ export interface Segment {
   shortened?: number[];
 }
 
-export const MERGE_DEFERRED_REASONS = ["no-gain", "budget", "deadline", "length", "error", "empty", "format", "tool", "transient", "window"] as const;
+export const MERGE_DEFERRED_REASONS = ["provider-aborted", "no-gain", "budget", "deadline", "length", "error", "empty", "format", "tool", "transient", "window"] as const;
 
-export const CATCH_UP_DEFERRED_REASONS = ["format", "transient", "error", "length", "tool", "empty", "budget", "deadline", "model-unavailable"] as const;
+export const CATCH_UP_DEFERRED_REASONS = ["provider-aborted", "format", "transient", "error", "length", "tool", "empty", "budget", "deadline", "model-unavailable"] as const;
 export type CatchUpDeferred = typeof CATCH_UP_DEFERRED_REASONS[number];
 export function canDeferCatchUp(reason: string): reason is CatchUpDeferred {
   return (CATCH_UP_DEFERRED_REASONS as readonly string[]).includes(reason);

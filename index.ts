@@ -263,7 +263,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       const { call, inputBudget, reuse, replayReject } = summaryCaller(ctx, branch, plan, source);
       out = await runCompaction(plan, cfg, call, inputBudget, signal, reuse, r.budget, "catchup", false, replayReject);
     } catch (error) {
-      const reason = publicFailureReason(error);
+      const reason = error instanceof NoteFailure && error.providerStopped ? "provider-aborted" : publicFailureReason(error);
       if (signal?.aborted) throw new NoteFailure("aborted");
       if (!valid(ctx, source) || !valid(ctx, r.source)) throw new NoteFailure("stale");
       if (!canDeferCatchUp(reason)) throw error;
@@ -341,11 +341,13 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     old?.abort();
   };
 
+  const needsFitCheck = (r: Ready) => Boolean(r.out.details.catchUpDeferred || r.out.details.mergeDeferred === "provider-aborted");
+
   const takeReady = (ctx: ExtensionContext): Ready | undefined => {
     const r = ready;
     ready = undefined;
     // The main model or tail may change between background completion and handoff.
-    return r && valid(ctx, r.source) && (!r.out.details.catchUpDeferred || retainedFits(ctx, r)) ? r : undefined;
+    return r && valid(ctx, r.source) && (!needsFitCheck(r) || retainedFits(ctx, r)) ? r : undefined;
   };
 
   /** Wait for a running background job; resolves early if `signal` aborts. */
@@ -450,6 +452,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
         r = await compactNow(ctx, event.branchEntries, overflow, signal, custom, overflow, explicitRetry);
       }
       if (stale()) return { cancel: true };
+      if (needsFitCheck(r) && !retainedFits(ctx, r)) throw new NoteFailure("window");
       notifyDone(ctx, r);
       const { type: _type, ...compaction } = compactionEntry(r);
       if (stale()) return { cancel: true };
@@ -529,6 +532,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
       }
     }
     if (r) {
+      if (needsFitCheck(r) && !retainedFits(ctx, r)) return;
       notifyDone(ctx, r);
       showStatus(ctx, r.out.details); // the entry is not on the branch yet, and no session_compact follows
       if (ctx.signal?.aborted || !valid(ctx, r.source)) return;
