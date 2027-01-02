@@ -51,3 +51,17 @@ test("independent recall stores retain their own indexes", async t => {
   assert.match(a.search(branch("alpha"), "alpha", 1, "s"), /1 matches/);
   assert.equal(add.mock.callCount(), 2);
 });
+
+test("malformed blocks do not hide the usable text of neighboring messages", async () => {
+  const corrupt = [
+    { ...branch("alpha")[0], id: "a" },
+    { ...branch([{ type: "text", text: "middle" }, null, { type: "text", text: 42 }, {}])[0], id: "b" },
+    { ...branch("omega")[0], id: "c" },
+    { type: "message", id: "d", message: { role: "assistant", content: [null, { type: "text", text: "answer" }, { type: "thinking", thinking: 12 }] } },
+  ];
+  const read = recall.fetchRange(corrupt, 1, 4, "s", true);
+  for (const text of ["alpha", "middle", "omega", "answer", "unreadable"]) assert.ok(read.includes(text), text);
+  assert.match(recall.search(corrupt, "omega", 2), /1 matches/);
+  const { estimateBranchTokens } = await import("../src/compact.ts");
+  assert.ok(estimateBranchTokens(corrupt) > 0);
+});

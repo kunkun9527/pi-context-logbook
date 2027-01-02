@@ -58,13 +58,21 @@ const MIN_CAPS: RenderCaps = { tool: 150, args: 120, thinking: 0, text: 1500 };
 
 type Part = { type: string; text?: string; thinking?: string; name?: string; arguments?: unknown };
 
+const UNREADABLE = "[unreadable content block]";
+
+function validPart(value: unknown): value is Part {
+  return !!value && typeof value === "object" && typeof (value as Part).type === "string";
+}
+
 function partsText(content: unknown): string {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return (content as Part[])
-    .map((p) => (p.type === "text" ? (p.text ?? "") : p.type === "image" ? "[image]" : ""))
-    .filter(Boolean)
-    .join("\n");
+  if (!Array.isArray(content)) return UNREADABLE;
+  return content.map((p: unknown) => {
+    if (!validPart(p)) return UNREADABLE;
+    if (p.type === "text") return typeof p.text === "string" ? p.text : UNREADABLE;
+    if (p.type === "image") return "[image]";
+    return UNREADABLE;
+  }).filter(Boolean).join("\n");
 }
 
 /** One numbered entry as plain text, or "" for entries with nothing to show. */
@@ -80,10 +88,19 @@ export function renderEntry(entry: SessionEntry, n: number, caps: RenderCaps): s
       return `[#${n} user]\n${body(partsText(m.content), caps.text)}`;
     case "assistant": {
       const out: string[] = [];
-      for (const p of (m.content as Part[]) ?? []) {
-        if (p.type === "thinking" && caps.thinking > 0 && p.thinking?.trim()) out.push(`(thinking) ${body(p.thinking.trim(), caps.thinking)}`);
-        else if (p.type === "text" && p.text?.trim()) out.push(body(p.text.trim(), caps.text));
-        else if (p.type === "toolCall") out.push(`→ call ${p.name}(${headTail(JSON.stringify(p.arguments ?? {}), caps.args, caps.note)})`);
+      if (!Array.isArray(m.content)) return `[#${n} assistant]\n${UNREADABLE}`;
+      for (const p of m.content as unknown[]) {
+        if (!validPart(p)) { out.push(UNREADABLE); continue; }
+        if (p.type === "thinking") {
+          if (caps.thinking > 0 && typeof p.thinking === "string" && p.thinking.trim()) out.push(`(thinking) ${body(p.thinking.trim(), caps.thinking)}`);
+          else if (typeof p.thinking !== "string") out.push(UNREADABLE);
+        } else if (p.type === "text") {
+          if (typeof p.text !== "string") out.push(UNREADABLE);
+          else if (p.text.trim()) out.push(body(p.text.trim(), caps.text));
+        } else if (p.type === "toolCall") {
+          if (typeof p.name !== "string" || (p.arguments != null && typeof p.arguments !== "object")) out.push(UNREADABLE);
+          else out.push(`→ call ${p.name}(${headTail(JSON.stringify(p.arguments ?? {}), caps.args, caps.note)})`);
+        } else out.push(UNREADABLE);
       }
       return out.length ? `[#${n} assistant]\n${out.join("\n")}` : "";
     }
