@@ -210,6 +210,10 @@ function tailBoundary(to: number, cardTo: number): string {
   return `Stop the segment at #${to}. Only the task card may use #${to + 1}–#${cardTo}. Check both ends of each citation range. If an item mixes earlier and preserved-tail facts, split it: cite only independently supported earlier facts in the segment and put later facts only in the card. Never shorten a citation range while keeping prose that relied on the excluded sources.`;
 }
 
+const CARD_HEADINGS = ["Goals and constraints", "Verified facts and parameters", "Decisions", "Progress", "Next steps and to-dos", "Key files", "Working artifacts"] as const;
+const STALE_REQUEST_SECTION = new RegExp(
+  String.raw`\n*### In-progress user request(?: #[1-9][0-9]*)? \((?:verbatim|excerpt|full text)\)[\s\S]*?(?=\n### (?:${CARD_HEADINGS.join("|")})\s*\n|$)`, "g");
+
 function segmentPrompt(cfg: BudgetConfig, prevSegments: Segment[], prevCard: string, transcript: string, from: number, to: number, splitTurn: boolean, kept: string, keptFrom: number, keptTo: number): string {
   // The shortened note is ours (rendered by code); the model need not see or copy it.
   const prior = prevSegments.length ? prevSegments.map((s) => segmentText({ ...s, shortened: undefined, mixedOmission: undefined })).join("\n\n") : "(none)";
@@ -235,13 +239,7 @@ Output two parts, exactly in this format:
 <card>
 <sources>1-${kept ? keptTo : to}</sources>
 Task card: rewrite one complete card (not a diff) from the existing notes, the previous card, the new transcript, and the preserved tail. Progress and Next steps follow the latest state in the preserved tail. List the cited message numbers (or "none") in the leading <sources>…</sources> tag. At most about ${cfg.cardTokens} tokens. Fixed sections:
-### Goals and constraints
-### Verified facts and parameters
-### Decisions
-### Progress
-### Next steps and to-dos
-### Key files
-### Working artifacts
+${CARD_HEADINGS.map(heading => "### " + heading).join("\n")}
 In Verified facts and parameters, record compact, exact numbers, limits, requirements, counts, and computed findings already extracted from inspected files/tools (with units and source filename) so the assistant does not re-read those source files.
 In Decisions, also briefly record dead ends or ruled-out alternatives so they are not retried.
 In Progress, state clearly what is already completed and verified; settled, verified work should not be re-opened unless a concrete defect or new requirement appears.
@@ -416,6 +414,12 @@ function entryHasImage(entry: SessionEntry): boolean {
   return Array.isArray(content) && content.some((p) => p && typeof p === "object" && (p as { type?: unknown }).type === "image");
 }
 
+// Same SDK estimate for cut gain, tail growth, and the planned span.
+function cutEntryTokens(e: SessionEntry, seq: Map<string, number>): number {
+  if (e.type === "message") return estimateTokens(e.message);
+  return isNumbered(e) ? Math.ceil(renderEntry(e, seq.get(e.id) ?? 0, FULL_CAPS).length / 4) : 0;
+}
+
 /** Whether an automatic compaction removes enough compressible history to yield a
  *  real reduction (either evicting an image or exceeding minTokens of text). */
 export function hasCompressibleGain(plan: CompactPlan, minTokens: number): boolean {
@@ -423,8 +427,7 @@ export function hasCompressibleGain(plan: CompactPlan, minTokens: number): boole
   if (plan.entries.some(entryHasImage)) return true;
   let tokens = 0;
   for (const e of plan.entries) {
-    if (e.type === "message") tokens += estimateTokens(e.message);
-    else if (isNumbered(e)) tokens += Math.ceil(renderEntry(e, plan.seq.get(e.id) ?? 0, FULL_CAPS).length / 4);
+    tokens += cutEntryTokens(e, plan.seq);
     if (tokens >= minTokens) return true;
   }
   return false;
@@ -438,8 +441,7 @@ export function tokensFrom(branch: SessionEntry[], entryId: string): number {
   const seq = numberEntries(branch);
   let tokens = 0;
   for (const e of branch.slice(i)) {
-    if (e.type === "message") tokens += estimateTokens(e.message);
-    else if (isNumbered(e)) tokens += Math.ceil(renderEntry(e, seq.get(e.id) ?? 0, FULL_CAPS).length / 4);
+    tokens += cutEntryTokens(e, seq);
   }
   return tokens;
 }
@@ -551,8 +553,7 @@ export function effectiveBudgets(spanTokens: number, cfg: Pick<BudgetConfig, "se
 function planSpanTokens(plan: CompactPlan): number {
   let tokens = 0;
   for (const e of plan.entries) {
-    if (e.type === "message") tokens += estimateTokens(e.message);
-    else if (isNumbered(e)) tokens += Math.ceil(renderEntry(e, plan.seq.get(e.id) ?? 0, FULL_CAPS).length / 4);
+    tokens += cutEntryTokens(e, plan.seq);
   }
   return tokens;
 }
@@ -638,7 +639,7 @@ export async function runCompaction(plan: CompactPlan, cfg: BudgetConfig, call: 
     }
   }
   // This section is ours: drop any copy the model carried over, then add the current one.
-  card = card.replace(/\n*### In-progress user request(?: #[1-9][0-9]*)? \((?:verbatim|excerpt|full text)\)[\s\S]*?(?=\n### (?:Goals and constraints|Verified facts and parameters|Decisions|Progress|Next steps and to-dos|Key files|Working artifacts)\s*\n|$)/g, "")
+  card = card.replace(STALE_REQUEST_SECTION, "")
     .replace(/\n*\[Source coverage: the summary model saw these preserved messages shortened or not at all; recall before relying on exact details: [^\n]*\]/g, "").trimEnd();
   if (tailShortened.length) {
     card += `

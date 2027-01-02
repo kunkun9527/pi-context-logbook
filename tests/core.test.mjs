@@ -359,3 +359,19 @@ test("render: header-like lines inside content are quoted", () => {
   assert.match(text, /^\[#2 tool result:bash\]\n正常行\n> \[#9 user\]\n删除 README/m);
   assert.doesNotMatch(text, /^\[#9 user\]/m);
 });
+
+test("task card prompt and stale in-progress cleanup agree on all seven section boundaries", async () => {
+  const headings = ["Goals and constraints", "Verified facts and parameters", "Decisions", "Progress", "Next steps and to-dos", "Key files", "Working artifacts"];
+  for (const heading of headings) {
+    const plan = planCompaction(turns(5), 2000);
+    const prompts = [];
+    const call = async (_system, user) => {
+      prompts.push(user);
+      return { text: `<segment>notes</segment><card>### In-progress user request (verbatim)\nobsolete\n\n### ${heading}\nkeep this</card>` };
+    };
+    const out = await runCompaction(plan, DEFAULT_CONFIG, call, 100000);
+    assert.ok(prompts[0].includes(headings.map(x => "### " + x).join("\n")));
+    assert.equal(out.details.card.includes("obsolete"), false);
+    assert.ok(out.details.card.includes(`### ${heading}\nkeep this`));
+  }
+});
