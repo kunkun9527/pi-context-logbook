@@ -14,7 +14,7 @@ import { estimateBranchTokens, estimateRetainedTokens, hasCompressibleGain, note
 import { loadConfig, type BudgetConfig } from "./src/config.ts";
 import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
-import { clearRecall, fetchRange, search } from "./src/recall.ts";
+import { createRecallIndex, fetchRange } from "./src/recall.ts";
 import { registerLoopGuard } from "./src/loop-guard.ts";
 import { canDeferCatchUp, latestState, type BudgetDetails, type ReplayRejectReason } from "./src/state.ts";
 export { CAPTURE_REJECT_REASONS, REPLAY_REJECT_REASONS, type CaptureRejectReason, type ReplayRejectReason } from "./src/request-snapshot.ts";
@@ -67,6 +67,7 @@ function status(ctx: ExtensionContext, phase: "background" | "foreground" | "han
 
 export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: () => number = () => performance.now()) {
   const activity = new RecallActivity();
+  const recallIndex = createRecallIndex();
   let cfg: BudgetConfig = loadConfig().config;
   const windows = windowPolicy(() => pi.getSettings?.());
   const windowBudget = (ctx: ExtensionContext) => windows.budget(cfg, ctx.model, ctx.cwd);
@@ -139,13 +140,13 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     windows.reset();
     showStatus(ctx);
     checkOnFirstInput = true;
-    clearRecall();
+    recallIndex.clear();
     activity.reset(ctx.sessionManager.getBranch());
     requests.start(ctx);
   });
   pi.on("session_shutdown", async () => {
     inputEpoch++;
-    clearRecall();
+    recallIndex.clear();
     activity.reset();
     requests.close();
     invalidate();
@@ -540,7 +541,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
 
   // A compaction from elsewhere (manual, Pi's own, another branch) makes a pending result stale.
   pi.on("session_compact", async (_e, ctx) => {
-    clearRecall();
+    recallIndex.clear();
     requests.clear();
     invalidate();
     showStatus(ctx);
@@ -548,7 +549,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   pi.on("session_tree", async (_e, ctx) => {
     inputEpoch++;
     activity.reset(ctx.sessionManager.getBranch());
-    clearRecall();
+    recallIndex.clear();
     requests.clear();
     invalidate();
     showStatus(ctx);
@@ -665,7 +666,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
         if (hit) activity.hits++;
       } else if (params.query?.trim()) {
         activity.queries++;
-        text = search(branch, params.query, params.limit ?? 8, ctx.sessionManager.getSessionId());
+        text = recallIndex.search(branch, params.query, params.limit ?? 8, ctx.sessionManager.getSessionId());
       } else text = "Provide query, or from (optionally with to).";
       return { content: [{ type: "text", text }], details: undefined };
     },
