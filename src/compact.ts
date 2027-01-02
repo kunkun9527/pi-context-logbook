@@ -406,6 +406,8 @@ export function planCompaction(branch: SessionEntry[], keepRecentTokens: number,
   };
 }
 
+const IMAGE_BLOCK_TOKENS = 1600;
+
 function entryHasImage(entry: SessionEntry): boolean {
   if (entry.type !== "message" && entry.type !== "custom_message") return false;
   const content = entry.type === "message"
@@ -452,14 +454,14 @@ export function estimateRetainedTokens(branch: SessionEntry[], entryId: string):
   if (start < 0) return undefined;
   const seq = numberEntries(branch);
   const imageAllowance = (content: unknown) =>
-    Array.isArray(content) ? content.filter(p => p?.type === "image").length * 1600 : 0;
+    Array.isArray(content) ? content.filter(p => p?.type === "image").length * IMAGE_BLOCK_TOKENS : 0;
   // System messages and context edits may carry content outside renderEntry's
   // numbered transcript. Count their payload, avoiding raw image blobs.
   const payloadEstimate = (value: unknown) => {
     let imageTokens = 0;
     const text = JSON.stringify(value, (_key, item) => {
       if (item?.type === "image" && typeof item.data === "string") {
-        imageTokens += 1600;
+        imageTokens += IMAGE_BLOCK_TOKENS;
         return { type: "image" };
       }
       return item;
@@ -488,7 +490,17 @@ export function estimateRetainedTokens(branch: SessionEntry[], entryId: string):
  *  summary plus every message after its first kept entry, rendered in full.
  *  Independent of provider usage, which can be stale (e.g. a session that
  *  another extension used to fold). Excludes system prompt and tools. */
+/** Image allowance only for the first-input window decision, not for the
+ *  displayed visible-text statistics. Unknown image policy stays conservative. */
+export function estimateOpenTokens(branch: SessionEntry[], blockImages: unknown): number {
+  return branchEstimate(branch, blockImages !== true);
+}
+
 export function estimateBranchTokens(branch: SessionEntry[]): number {
+  return branchEstimate(branch, false);
+}
+
+function branchEstimate(branch: SessionEntry[], includeImages: boolean): number {
   const state = latestState(branch);
   let start = 0;
   let tokens = 0;
@@ -501,6 +513,12 @@ export function estimateBranchTokens(branch: SessionEntry[]): number {
   const seq = numberEntries(branch);
   for (const e of branch.slice(start)) {
     if (isNumbered(e)) tokens += estimateTextTokens(renderEntry(e, seq.get(e.id) ?? 0, FULL_CAPS));
+    if (includeImages) {
+      const content = e.type === "message" ? (e.message as { content?: unknown }).content :
+        e.type === "custom_message" ? e.content :
+        e.type === "context_edit" ? (e.replacement as { content?: unknown } | undefined)?.content : undefined;
+      if (Array.isArray(content)) tokens += content.filter(p => p?.type === "image").length * IMAGE_BLOCK_TOKENS;
+    }
   }
   return tokens;
 }

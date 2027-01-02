@@ -10,7 +10,7 @@ import { NoteJob, NoteFailure, NoteSetupFailure, NotSent, publicFailureReason, t
 export type { Attempt, AttemptUsage } from "./src/attempts.ts";
 export { summarize as summarizeAttempts } from "./src/attempts.ts";
 export type { LogbookHooks } from "./src/job.ts";
-import { estimateBranchTokens, estimateRetainedTokens, hasCompressibleGain, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
+import { estimateOpenTokens, estimateRetainedTokens, hasCompressibleGain, noteRequest, planCompaction, registryCaller, replayCaller, runCompaction, summaryModel, tokensFrom, type CallModel, type CompactOutcome, type CompactPlan } from "./src/compact.ts";
 import { loadConfig, type BudgetConfig } from "./src/config.ts";
 import { estimateTextTokens } from "./src/history.ts";
 import { openPanel } from "./src/panel.ts";
@@ -95,9 +95,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   };
   const keyOf = (source: Source, plan: CompactPlan) => JSON.stringify([source.session, source.generation, source.digest, plan.firstKeptEntryId]);
   // Pi checks images.blockImages during conversion, even mid-session.
+  const imagePolicy = () => (pi as ExtensionAPI & { getSettings?: () => { images?: { blockImages?: unknown } } }).getSettings?.()?.images?.blockImages;
   const requests = captureRequests(
     () => [pi.getThinkingLevel?.(), pi.getActiveTools?.(), hooks?.requestKey?.()],
-    () => (pi as ExtensionAPI & { getSettings?: () => { images?: { blockImages?: unknown } } }).getSettings?.()?.images?.blockImages,
+    imagePolicy,
   );
 
   const details = (ctx: ExtensionContext): BudgetDetails | undefined => latestState(ctx.sessionManager.getBranch())?.details;
@@ -633,7 +634,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     if (!checkOnFirstInput) return;
     checkOnFirstInput = false;
     if (!cfg.compaction || compacting || foreground || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
-    const tokens = estimateBranchTokens(ctx.sessionManager.getBranch());
+    const tokens = estimateOpenTokens(ctx.sessionManager.getBranch(), imagePolicy());
     if (tokens < windowBudget(ctx).trigger) return;
     const content = event.images?.length ? [{ type: "text" as const, text: event.text }, ...event.images] : event.text;
     const epoch = inputEpoch;

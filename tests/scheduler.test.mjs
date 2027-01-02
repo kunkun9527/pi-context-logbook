@@ -745,3 +745,18 @@ test("idle compaction timer fires on time, skips sleep drift and cancels on inpu
     assert.equal(armed.cancelled, true, event);
   }
 });
+
+test("first input accounts for images when visible but respects the host image policy", async () => {
+  for (const blockImages of [false, true, undefined]) {
+    const h = await harness({ settings: { images: { blockImages } } });
+    h.ctx.mode = "rpc";
+    h.branch.splice(0, h.branch.length, ...Array.from({ length: 48 }, (_, i) => ({
+      id: "image" + i, type: "message", timestamp: new Date(i).toISOString(),
+      message: { role: "user", timestamp: i, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+    })));
+    const handled = await h.fire("input", { text: "read figures" });
+    assert.equal(handled?.action, blockImages === true ? undefined : "handled");
+    assert.equal(h.state.handoffs, blockImages === true ? 0 : 1);
+    await h.fire("session_shutdown");
+  }
+});
