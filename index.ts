@@ -313,7 +313,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   // ctx.compact() while idle, which session_before_compact answers at once).
   let job: { ctrl: AbortController; promise: Promise<void> } | undefined;
   let ready: Ready | undefined;
-  let retryAfter = 0;
+  let retryAfter = -Infinity;
   let foregroundRetryAfter = -Infinity;
   let foregroundFailures = 0;
   // A submitted prompt is in Pi's preflight (input hooks, auth) until agent_start;
@@ -330,7 +330,8 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   const invalidate = () => {
     generation++;
     clearIdle();
-    retryAfter = 0;
+    retryAfter = -Infinity;
+    preparing = false;
     foregroundRetryAfter = -Infinity;
     foregroundFailures = 0;
     lastAttempt = lastOverflow = undefined;
@@ -343,11 +344,16 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
 
   const needsFitCheck = (r: Ready) => Boolean(r.out.details.catchUpDeferred || r.out.details.mergeDeferred === "provider-aborted");
 
-  const takeReady = (ctx: ExtensionContext): Ready | undefined => {
-    const r = ready;
-    ready = undefined;
+  const usableReady = (ctx: ExtensionContext): Ready | undefined => {
     // The main model or tail may change between background completion and handoff.
-    return r && valid(ctx, r.source) && (!needsFitCheck(r) || retainedFits(ctx, r)) ? r : undefined;
+    if (ready && (!valid(ctx, ready.source) || (needsFitCheck(ready) && !retainedFits(ctx, ready)))) ready = undefined;
+    return ready;
+  };
+
+  const takeReady = (ctx: ExtensionContext): Ready | undefined => {
+    const r = usableReady(ctx);
+    ready = undefined;
+    return r;
   };
 
   /** Wait for a running background job; resolves early if `signal` aborts. */
@@ -366,7 +372,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   };
 
   const startBackground = (ctx: ExtensionContext, why: string, budget = windowBudget(ctx)) => {
-    if (foreground || job || ready || Date.now() < retryAfter || monotonicNow() < foregroundRetryAfter) return;
+    if (foreground || job || ready || monotonicNow() < retryAfter || monotonicNow() < foregroundRetryAfter) return;
     const branch = ctx.sessionManager.getBranch();
     const plan = planCompaction(branch, cfg.keepRecentTokens);
     if (!plan) return;
@@ -397,7 +403,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
         ready = r;
       } catch (e) {
         if (ctrl.signal.aborted || !valid(ctx, source)) return;
-        retryAfter = Date.now() + 60_000;
+        retryAfter = monotonicNow() + 60_000;
         const reason = publicFailureReason(e);
         status(ctx, "background", reason, Date.now() - started);
         if (ctx.hasUI) ctx.ui.notify(`${TAG} background compaction failed ${failureLabel(reason)}; automatic retry on new material in a minute at the earliest`, "warning");
@@ -408,7 +414,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
         }
       }
       // Idle now: switch it in. Never call ctx.compact() during a run: it aborts the run.
-      if (ready && !foreground && !compacting && !preparing && ctx.isIdle()) void startCompaction(ctx, "background result ready");
+      if (!foreground && !compacting && !preparing && ctx.isIdle() && usableReady(ctx)) void startCompaction(ctx, "background result ready");
     });
     if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `compacting in the background (${why})…`);
   };
@@ -533,9 +539,9 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     }
     if (r) {
       if (needsFitCheck(r) && !retainedFits(ctx, r)) return;
+      if (ctx.signal?.aborted || !valid(ctx, r.source)) return;
       notifyDone(ctx, r);
       showStatus(ctx, r.out.details); // the entry is not on the branch yet, and no session_compact follows
-      if (ctx.signal?.aborted || !valid(ctx, r.source)) return;
       foregroundRetryAfter = -Infinity;
       foregroundFailures = 0;
       return { entries: [...event.entries, compactionEntry(r)] };
@@ -595,10 +601,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     preparing = false;
     if (!cfg.compaction || event.aborted || compacting || foreground) return;
     // A background result that finished during the run: switch it in now (instant).
-    if (ready) {
-      if (valid(ctx, ready.source)) return void startCompaction(ctx, "background result ready");
-      ready = undefined;
-    }
+    if (usableReady(ctx)) return void startCompaction(ctx, "background result ready");
     if (job) return;
     const tokens = ctx.getContextUsage()?.tokens;
     if (tokens == null) return;
@@ -612,7 +615,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
       // Woke much later than planned (machine slept): the cache is likely gone already.
-      if (Date.now() - due > 60_000 || !cfg.compaction || !ctx.isIdle()) return;
+      if (Date.now() - due > 60_000 || !cfg.compaction || preparing || !ctx.isIdle()) return;
       const now = ctx.getContextUsage()?.tokens;
       if (now == null || now < cfg.idleMinTokens) return;
       void startCompaction(ctx, `idle ${cfg.idleMinutes} min, ${k(now)}`);
@@ -625,6 +628,7 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   // as soon as prompt() returns, so it would never see the resent message: skip it.
   pi.on("input", async (event, ctx) => {
     if (event.streamingBehavior) return;
+    clearIdle();
     preparing = true;
     if (!checkOnFirstInput) return;
     checkOnFirstInput = false;
@@ -636,9 +640,12 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
     const session = ctx.sessionManager.getSessionId();
     void startCompaction(ctx, `history ~${k(tokens)} on session open`).then(() => {
       try {
-        if (epoch !== inputEpoch || session !== ctx.sessionManager.getSessionId()) return;
+        if (epoch !== inputEpoch) return;
+        if (session !== ctx.sessionManager.getSessionId()) { preparing = false; return; }
+        preparing = true;
         pi.sendUserMessage(content);
       } catch (e) {
+        if (epoch === inputEpoch) preparing = false;
         if (ctx.hasUI) ctx.ui.notify(`${TAG} failed to resend your message; please send it again`, "error");
       }
     });

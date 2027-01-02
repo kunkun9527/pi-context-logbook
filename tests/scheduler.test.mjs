@@ -16,7 +16,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const reply = (text = "<segment>note</segment><card>plan</card>") =>
   ({ stopReason: "stop", content: [{ type: "text", text }] });
 
-async function harness({ hardTokens = 40_000, complete, hooks, config = {}, settings } = {}) {
+async function harness({ hardTokens = 40_000, complete, hooks, config = {}, settings, monotonicNow, resend } = {}) {
   writeFileSync(join(dir, "context-logbook.json"), JSON.stringify({
     triggerTokens: 20_000, hardTokens, keepRecentTokens: 2_000, model: "fake/m", ...config,
   }));
@@ -26,8 +26,8 @@ async function harness({ hardTokens = 40_000, complete, hooks, config = {}, sett
     registerCommand() {},
     registerTool() {},
     getSettings: () => settings,
-    sendUserMessage(text) { state.resent = text; },
-  }, hooks);
+    sendUserMessage(text) { state.resent = text; resend?.(text); },
+  }, hooks, monotonicNow);
   const branch = Array.from({ length: 12 }, (_, i) => ({
     id: String(i), parentId: i ? String(i - 1) : null, type: "message",
     timestamp: new Date(1000 + i).toISOString(),
@@ -112,14 +112,16 @@ test("one hard turn with malformed replies: two replay attempts, one transcript,
 });
 
 test("synchronous model lookup failure releases the background slot before cooldown expires", async t => {
-  const h = await harness();
+  let monotonic = 0;
+  const h = await harness({ monotonicNow: () => monotonic });
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   h.ctx.modelRegistry.find = () => { throw new Error("lookup"); };
   await h.fire("agent_settled");
   await flush();
   assert.equal(h.calls.length, 0);
-  now += 61_000;
+  now -= 300_000; // wall-clock corrections must not prolong monotonic backoff
+  monotonic += 61_000;
   h.ctx.modelRegistry.find = () => h.model;
   await h.fire("agent_settled");
   assert.equal(h.calls.length, 1);
@@ -665,4 +667,81 @@ test("Logbook's first-input handoff is not an explicit retry even when Pi labels
   assert.match(notices.at(-1).text, /unchanged-cut/);
   assert.ok((await h.manual()).compaction);
   assert.equal(h.calls.length, 3);
+});
+
+test("a tree switch clears preflight before the next background result", async () => {
+  const h = await harness();
+  h.ctx.isIdle = () => true;
+  await h.fire("input", { text: "x" });
+  await h.fire("session_tree");
+  await h.turn();
+  await flush();
+  assert.equal(h.calls.length, 1);
+  h.calls[0].resolve(reply());
+  await flush();
+  assert.equal(h.state.handoffs, 1);
+});
+
+test("a failed first-input resend does not leave background completion stuck in preflight", async () => {
+  const h = await harness({ resend() { throw Error("resend unavailable"); } });
+  h.ctx.mode = "rpc";
+  h.ctx.isIdle = () => true;
+  h.branch.push(...h.branch.map(e => ({ ...e, id: "new" + e.id, message: { ...e.message, content: "text ".repeat(1000) } })));
+  h.ctx.compact = options => { h.state.handoffs++; options.onComplete?.(); };
+  assert.deepEqual(await h.fire("input", { text: "x" }), { action: "handled" });
+  await flush();
+  assert.equal(h.state.handoffs, 1);
+  await h.turn();
+  await flush();
+  h.calls[0].resolve(reply());
+  await flush();
+  assert.equal(h.state.handoffs, 2);
+});
+
+test("a cancelled ready result cannot send a completion notification", async () => {
+  const h = await harness();
+  await h.fire("agent_settled");
+  h.calls[0].resolve(reply());
+  await flush();
+  let reads = 0;
+  Object.defineProperty(h.ctx, "signal", { get: () => ({ aborted: ++reads > 1 }) });
+  const notices = [];
+  h.ctx.hasUI = true;
+  h.ctx.ui = { notify: text => notices.push(text), setStatus() {} };
+  assert.equal(await h.turn(), undefined);
+  assert.deepEqual(notices, []);
+});
+
+test("settled handoff rechecks retained fit of a deferred catch-up", async () => {
+  const { h } = await pendingCatchUp();
+  h.calls[1].resolve({ ...reply(), stopReason: "aborted" });
+  await flush();
+  h.ctx.model = { ...h.model, contextWindow: 2_000 };
+  h.state.tokens = 0;
+  await h.fire("agent_settled");
+  assert.equal(h.state.handoffs, 0);
+  assert.equal(h.calls.length, 2);
+});
+
+test("idle compaction timer fires on time, skips sleep drift and cancels on input or tree/shutdown", async t => {
+  const h = await harness({ config: { idleCompact: true, idleMinutes: 1, idleMinTokens: 10_000 } });
+  h.ctx.mode = "rpc"; h.ctx.isIdle = () => true; h.state.tokens = 15_000;
+  // Simulate Pi completing the compact handoff, without a real model or delay.
+  h.ctx.compact = options => { h.state.handoffs++; options.onComplete?.(); };
+  let now = Date.now(), timer;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (fn, ms) => { assert.equal(ms, 60_000); return timer = { fn }; });
+  t.mock.method(globalThis, "clearTimeout", id => { id.cancelled = true; });
+  await h.fire("agent_settled");
+  now += 60_000; timer.fn();
+  assert.equal(h.state.handoffs, 1);
+  await h.fire("agent_settled");
+  now += 120_001; timer.fn();
+  assert.equal(h.state.handoffs, 1);
+  for (const event of ["input", "session_tree", "session_shutdown", "agent_start", "before_provider_request"]) {
+    await h.fire("agent_settled");
+    const armed = timer;
+    await h.fire(event, { text: "x" });
+    assert.equal(armed.cancelled, true, event);
+  }
 });
