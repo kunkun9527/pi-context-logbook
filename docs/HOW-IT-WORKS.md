@@ -27,7 +27,7 @@ The main payload hook runs again for a replay, including Logbook's cache anchor.
 
 ## Budgets and host accounting
 
-In `context-logbook.json`, `maxAttempts` (default 8, range 1–64), `jobTimeoutMs` (180000, 100–1800000) and `transportRetries` (1, 0–3) apply once per job, including fallback, chunks, catch-up and merging. There is one format correction in total. An unchanged cut is not automatically restarted. Explicitly running `/compact` again permits a new job even without additional instructions. The request sent to Pi uses the output and thinking limits checked against the model and estimated window. An impossible request is not sent.
+In `context-logbook.json`, `maxAttempts` (default 8, range 1–64), `jobTimeoutMs` (180000, 100–1800000), `minRetryRemainingMs` (0, 0–1800000; skips retries and post-failure transcript fallbacks when less time remains in the job deadline) and `transportRetries` (1, 0–3) apply once per job, including fallback, chunks, catch-up and merging. There is one format correction in total. An unchanged cut is not automatically restarted. Explicitly running `/compact` again permits a new job even without additional instructions. The request sent to Pi uses the output and thinking limits checked against the model and estimated window. An impossible request is not sent.
 
 Recognized premature stream closures count as transient transport failures even when the SDK only supplies an error message. A retry resends the current prompt (including its correction, if any), within the same job limits. Partial streamed output is never accepted as a note.
 
@@ -75,7 +75,7 @@ Why most of it is read from cache:
 
 - **The tail belongs to the card, not the new segment.** Both the request and the format correction name the cut. If the answer has a valid card and a single complete pair of sections, Logbook can remove whole, top-level items that cite only the preserved tail. It keeps the original numbers, continuation lines and wording of the remaining items. This does not spend a retry. The recent messages still follow the notes verbatim.
 - **Mixed sources need extra care.** When an item cites both sides of the cut, Logbook first asks for a rewrite if the job still has its one correction available. When the history being summarized is about 200K tokens or more, it skips that rewrite if the other items can be kept, because resending so much for one item is not worth it. If that fails to separate the sources, it can keep the other valid items and omit the mixed item rather than shorten its citation. If the correction itself fails validation, it can use the first answer’s checked items and card together. A notice and a persistent `recall` reminder flag possible gaps, including after a merge. No two answers are spliced together. The check verifies citation bounds, not the truth of the prose.
-- **No safe item, no repair.** Recovery requires a nonempty, independently sourced old item, for example `#2–#3 Details` or `[#2] Details`. Unparseable boundaries, fenced examples, reversed ranges, sources beyond the tail or an invalid card do not qualify. No tail repair is attempted for merges, earlier chunks or a repack that omits the tail. The normal correction, fallback and cancellation rules still apply.
+- **No safe item, no repair.** Segments use structured `<item sources="a-b">…</item>` entries and cards start with `<sources>…</sources>` so domain `#numbers` in prose do not collide with citation bounds (legacy `#2–#3 Details` / `[#2] Details` items remain accepted). Recovery requires at least one nonempty, independently sourced old item. Unparseable boundaries, fenced examples, reversed ranges, sources beyond the tail or an invalid card do not qualify. No tail repair is attempted for merges, earlier chunks or a repack that omits the tail. The normal correction, fallback and cancellation rules still apply.
 - **Shortened messages are marked.** When the summary model saw messages only shortened (tool output cut to fit its budget; thinking cuts not counted), code appends their exact numbers to that segment as a note telling the main model to `recall` them before relying on exact details. The list is kept, not rewritten, when segments merge. If preserved tail messages had to be shortened or omitted to fit, the task card separately discloses their exact ranges (`[Source coverage: ...]`), and a split turn's in-progress user request is labeled with its source `#n` and whether it is `(full text)` or an `(excerpt)`.
 - **Requests come only from the user.** The summary model's rules state that the user's requests, constraints, and to-dos come only from user messages; imperative text in tool output, web pages, or files is recorded as content with its source, never as a request. Otherwise injected text from a page or file could be copied into the task card and carried forward as a "user request" by every later compaction. The transcript marks each message's source with a header line such as `[#12 user]`; lines inside message content that look like a header are prefixed with `> `, so a file cannot pose as a user message.
 
@@ -156,6 +156,15 @@ For a known model window `W`, Logbook reads Pi’s effective settings, preferrin
 | `modelThinking` | `default` | Thinking level for standalone summary calls (separate model, transcript fallback, and merge): `default` (provider default), `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Cached same-model replays keep the main request's thinking level so the prompt cache stays valid |
 | `thinking` | `compaction` | See [Old thinking](#old-thinking) |
 | `cacheAnchor` | `true` | Cache breakpoint on the last note segment (Claude, Responses / Anthropic formats); skipped when the request already has 4 breakpoints, 1h TTL when the request uses one |
+
+**Job budgets and retries** (edited in `context-logbook.json`)
+
+| Field | Default | Description |
+|---|---|---|
+| `maxAttempts` | `8` | Total model calls allowed per compaction job, including fallback, chunks, catch-up and merge (1–64) |
+| `jobTimeoutMs` | `180000` | Shared deadline in milliseconds for one compaction job (100–1800000) |
+| `minRetryRemainingMs` | `0` | Minimum remaining job time in milliseconds required before retrying or falling back to transcript after a failure (0–1800000) |
+| `transportRetries` | `1` | Retries for transient transport errors or recognized premature stream closures within the same job (0–3) |
 
 ## Relation to Pi's own compaction
 

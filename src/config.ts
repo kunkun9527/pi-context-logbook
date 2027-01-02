@@ -18,7 +18,7 @@ export interface BudgetConfig {
   loopGuard: boolean;
   /** Compact at idle once context usage reaches this many tokens. */
   triggerTokens: number;
-  /** Compact during a run (between tool steps) once usage reaches this; also capped at 75% of the main model's window. */
+  /** Compact during a run (between tool steps) once usage reaches this; also capped by the main model's window and Pi's reserve (min of 75% of window and 7/8 of usable window). */
   hardTokens: number;
   /** Compact after idleMinutes without activity (before the prompt cache expires). */
   idleCompact: boolean;

@@ -1,9 +1,16 @@
-// /ctx-settings panel over ~/.pi/agent/context-logbook.json.
+// /ctx-settings panel over the active agent dir's context-logbook.json.
+import { homedir } from "node:os";
 import { getSelectListTheme, getSettingsListTheme, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Container, Input, SelectList, SettingsList, Text, fuzzyFilter, getKeybindings, type Component, type SettingItem } from "@earendil-works/pi-tui";
-import { DEFAULT_CONFIG, MODEL_THINKING_LEVELS, NUMBER_RANGES, THINKING_MODES, fieldWarnings, loadConfig, saveConfigField, type BudgetConfig } from "./config.ts";
+import { DEFAULT_CONFIG, MODEL_THINKING_LEVELS, NUMBER_RANGES, THINKING_MODES, configPath, fieldWarnings, loadConfig, saveConfigField, type BudgetConfig } from "./config.ts";
 
 const k = (n: number) => (n % 1000 === 0 ? `${n / 1000}K` : String(n));
+
+function displayConfigPath(): string {
+  const path = configPath().replace(/\\/g, "/");
+  const home = homedir().replace(/\\/g, "/").replace(/\/+$/, "");
+  return home && (path === home || path.startsWith(home + "/")) ? `~${path.slice(home.length)}` : path;
+}
 
 interface Field {
   id: keyof BudgetConfig;
@@ -160,7 +167,7 @@ export async function openPanel(ctx: ExtensionCommandContext, onSaved: (cfg: Bud
       return item;
     });
     const container = new Container();
-    container.addChild(new Text(theme.fg("accent", theme.bold("Context Logbook settings")) + dim("  Saved to ~/.pi/agent/context-logbook.json; applies immediately"), 0, 0));
+    container.addChild(new Text(theme.fg("accent", theme.bold("Context Logbook settings")) + dim(`  Saved to ${displayConfigPath()}; applies immediately`), 0, 0));
     const list = new SettingsList(
       items,
       items.length + 2,
