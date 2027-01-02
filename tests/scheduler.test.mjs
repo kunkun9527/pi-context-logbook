@@ -760,3 +760,48 @@ test("first input accounts for images when visible but respects the host image p
     await h.fire("session_shutdown");
   }
 });
+
+test("foreground optional merge upstream stop publishes only if live cut fits", async t => {
+  for (const kind of ["fit", "no-fit", "cancelled", "stale"]) await t.test(kind, async () => {
+    const rows = [];
+    const h = await harness({ config: { mergeAtTokens: 2_000, mergeTargetTokens: 1_000 }, hooks: { onAttempt: r => rows.push(r) } });
+    const prior = { id: "prior", type: "compaction", timestamp: new Date(1100).toISOString(),
+      firstKeptEntryId: h.branch[1].id, summary: "old",
+      details: { kind: "pi-context-budget", v: 1, segments: [{id: 1, from: 1, to: 1, text: "old ".repeat(4000)}], card: "old", nextId: 2 } };
+    h.branch.splice(1, 0, prior);
+    const ctrl = new AbortController();
+    const pending = h.manual(ctrl);
+    await flush();
+    assert.equal(h.calls.length, 1);
+    h.calls[0].resolve({ ...reply("<segment>new</segment><card>new card</card>"), usage: usage(2) });
+    await flush();
+    assert.equal(h.calls.length, 2);
+    if (kind === "no-fit") h.ctx.getSystemPrompt = () => "x".repeat(900_000);
+    if (kind === "cancelled") ctrl.abort();
+    if (kind === "stale") h.branch[0].message.content = "changed";
+    h.calls[1].resolve({ ...reply(), stopReason: "aborted", usage: usage(3) });
+    const result = await pending;
+    if (kind !== "fit") assert.deepEqual(result, { cancel: true });
+    else {
+      assert.equal(result.compaction.details.card, "new card");
+      assert.equal(result.compaction.details.mergeDeferred, "provider-aborted");
+      assert.equal(result.compaction.details.segments.length, 2);
+      assert.equal(result.compaction.usage.input, 5);
+      assert.deepEqual(rows.map(r => [r.phase, r.error_kind]), [["segment", null], ["merge", "aborted"]]);
+    }
+  });
+});
+
+test("image policy lookup failure degrades to a conservative first-input estimate", async () => {
+  let fail = false;
+  const h = await harness({ settings: { get images() { if (fail) throw Error("settings unavailable"); return { blockImages: true }; } } });
+  h.ctx.mode = "rpc";
+  h.branch.splice(0, h.branch.length, ...Array.from({ length: 48 }, (_, i) => ({
+    id: "image" + i, type: "message", timestamp: new Date(i).toISOString(),
+    message: { role: "user", content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+  })));
+  fail = true;
+  assert.deepEqual(await h.fire("input", { text: "read figures" }), { action: "handled" });
+  assert.equal(h.state.handoffs, 1);
+  await h.fire("session_shutdown");
+});

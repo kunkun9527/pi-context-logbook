@@ -95,7 +95,10 @@ export default function (pi: ExtensionAPI, hooks?: LogbookHooks, monotonicNow: (
   };
   const keyOf = (source: Source, plan: CompactPlan) => JSON.stringify([source.session, source.generation, source.digest, plan.firstKeptEntryId]);
   // Pi checks images.blockImages during conversion, even mid-session.
-  const imagePolicy = () => (pi as ExtensionAPI & { getSettings?: () => { images?: { blockImages?: unknown } } }).getSettings?.()?.images?.blockImages;
+  const imagePolicy = () => {
+    try { return (pi as ExtensionAPI & { getSettings?: () => { images?: { blockImages?: unknown } } }).getSettings?.()?.images?.blockImages; }
+    catch { return undefined; } // Unknown host policy stays conservative.
+  };
   const requests = captureRequests(
     () => [pi.getThinkingLevel?.(), pi.getActiveTools?.(), hooks?.requestKey?.()],
     imagePolicy,
