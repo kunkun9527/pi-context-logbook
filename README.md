@@ -29,11 +29,11 @@ Notes:
 - Do not enable it together with `billion-context-pi-lean`: both take over compaction.
 - It changes no Pi setting. Turning `compaction` off in `/ctx-settings`, or removing the package, brings back Pi's own compaction.
 
-## What’s new in 0.5.2
+## What’s new in 0.6.0
 
-- Explicit manual `/compact` calls can now retry a previously failed cut without adding new messages or instructions, while automatic threshold compactions and first-input handoffs stay deduplicated on unchanged cuts.
-- Provider-side aborted summary streams now emit a clear error notice instead of cancelling silently, while explicit user cancellations remain quiet.
-- Includes 0.5.1’s configurable `modelThinking` (**Summary thinking** in `/ctx-settings`) and 0.5.0’s window-aware thresholds, error-aware/JSON tool previews, isolated overflow recovery, net-gain merge gating, and `/ctx-status` recall stats.
+- Hardened `recall` and session safety: oversized exports now write to exclusive, owner-only temporary files with immutable paths, search indexes are isolated per extension instance, and malformed content blocks are marked unreadable without breaking neighboring search or fetch results.
+- Stronger compaction and replay reliability: main requests dispatch strictly once even if capture bypass throws synchronously; upstream provider stops during optional merge or catch-up now keep validated segments when still current, uncancelled, and fitting the host window; explicit non-retryable HTTP statuses (such as 401/403) are no longer misclassified by ambiguous body text.
+- Safer settings, scheduling, and compatibility: damaged settings JSON is never silently overwritten when editing a field, preflight/handoff/cooldown scheduling edge cases are fixed, first-input pre-compaction accounts for visible images, and future diagnostic enum values no longer invalidate trusted segment chains.
 
 ## How it works
 

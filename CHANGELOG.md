@@ -1,13 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] - 2027-01-02
 
 - Export large recall results to exclusive private files with stable paths; isolate search indexes per extension and mark unreadable blocks without hiding neighboring text.
 - Dispatch the main stream exactly once even when capture is bypassed and the host throws synchronously.
 - Defer provider-stopped optional merge or catch-up only when the validated result remains current, uncancelled and fits the host window.
-- Refuse overwrites of damaged settings, validate model references, label idle minutes correctly, and prefer explicit HTTP status over ambiguous error text.
+- Refuse overwrites of damaged settings, validate model references, label idle minutes correctly, show the active config path in `/ctx-settings`, and prefer explicit HTTP status over ambiguous error text.
 - Reset stale preflight state, recheck deferred handoffs before dispatch, use monotonic automatic cooldowns, and include images in the first-input estimate.
-- Read future diagnostic enums without invalidating trusted segment chains; share cut-cost and task-card heading rules.
+- Read future diagnostic enums without invalidating trusted segment chains; share cut-cost and task-card heading rules, and document job budget settings and structured citations.
 
 ## [0.5.2] - 2026-12-31
 
