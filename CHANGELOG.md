@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- Export large recall results to exclusive private files with stable paths; isolate search indexes per extension and mark unreadable blocks without hiding neighboring text.
+- Dispatch the main stream exactly once even when capture is bypassed and the host throws synchronously.
+- Defer provider-stopped optional merge or catch-up only when the validated result remains current, uncancelled and fits the host window.
+- Refuse overwrites of damaged settings, validate model references, label idle minutes correctly, and prefer explicit HTTP status over ambiguous error text.
+- Reset stale preflight state, recheck deferred handoffs before dispatch, use monotonic automatic cooldowns, and include images in the first-input estimate.
+- Read future diagnostic enums without invalidating trusted segment chains; share cut-cost and task-card heading rules.
+
 ## [0.5.2] - 2026-12-31
 
 - Allow explicit manual `/compact` retries on an unchanged cut (even without extra instructions) after a previous compaction failure, while keeping automatic threshold triggers and first-input handoffs deduplicated on identical cuts.

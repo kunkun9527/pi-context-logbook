@@ -59,7 +59,7 @@ Pi 1.7 及以上，笔记模型与当前主模型相同时，写笔记也能复�
 
 ## 常用设置
 
-配置文件是 `~/.pi/agent/context-logbook.json`，一般用 `/ctx-settings` 修改。
+配置文件是 `~/.pi/agent/context-logbook.json`，一般用 `/ctx-settings` 修改。损坏的配置原文件不会被覆盖，请先修复或明确重置后再保存。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ Pi 1.7 及以上，笔记模型与当前主模型相同时，写笔记也能复�
 | `modelThinking` | `default` | 独立写笔记调用的思考等级（`default` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；复用主缓存时保持主请求等级 |
 | `thinking` | `compaction` | 旧 thinking 什么时候丢：`compaction` / `turn` / `keep` |
 
-1M 窗口仍默认 200K/500K。小窗口的实际阈值见 `/ctx-status`。笔记转录和非 full 的 recall 为超长工具输出生成限长预览；`recall({from, full: true})` 仍可取回原文。
+1M 窗口仍默认 200K/500K。小窗口的实际阈值见 `/ctx-status`。笔记转录和非 full 的 recall 为超长工具输出生成限长预览；`recall({from, full: true})` 仍可取回原文。大结果每次写入独立的私有临时文件，供后续读取；写入失败时请缩小范围或获取预览。
 
 全部字段见[工作原理](docs/HOW-IT-WORKS.zh-CN.md#配置)。
 

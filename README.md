@@ -59,7 +59,7 @@ If `/compact` says `Command cancelled.`, check the Logbook notice. For example, 
 
 ## Main settings
 
-Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-settings`.
+Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-settings`. A malformed settings file is left untouched: repair it or explicitly reset it before saving.
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ Stored in `~/.pi/agent/context-logbook.json`; usually edited through `/ctx-setti
 | `modelThinking` | `default` | Thinking level for standalone note calls (`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); cached same-model replays keep the main request's level |
 | `thinking` | `compaction` | When old thinking is dropped: `compaction`, `turn` or `keep` |
 
-At 1M context the defaults stay 200K/500K. On smaller windows, check the effective thresholds in `/ctx-status`. Long tool output in note transcripts and non-full recall gets a bounded preview; `recall({from, full: true})` still fetches the original.
+At 1M context the defaults stay 200K/500K. On smaller windows, check the effective thresholds in `/ctx-status`. Long tool output in note transcripts and non-full recall gets a bounded preview; `recall({from, full: true})` still fetches the original. Large exports use a new private temporary file for each request, retained for later reads. If exporting fails, request a smaller range or a preview.
 
 All fields: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#configuration).
 
