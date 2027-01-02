@@ -136,18 +136,22 @@ test("independent processes atomically publish complete snapshots without collid
   `;
   const group = Array.from({length: n}, (_, i) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", body, url, path, String(i)], {stdio:["ignore", "ignore", "inherit", "ipc"]});
-    t.after(() => { if (child.exitCode === null) child.kill(); });
     return { child, ready: once(child, "message"), exit: once(child, "exit") };
   });
-  await Promise.all(group.map(p => p.ready));
-  group.forEach(p => p.child.send("go"));
-  const read = () => {
-    const value = JSON.parse(fs.readFileSync(path, "utf8"));
-    assert.equal(value.untouched, 42);
-    assert.match(value.model, /^p\/(?:start|[0-3]-\d+)$/);
-  };
-  do { read(); await new Promise(resolve => setImmediate(resolve)); } while (group.some(p => p.child.exitCode === null && !p.child.signalCode));
-  assert.deepEqual(await Promise.all(group.map(p => p.exit)), Array(n).fill([0, null]));
+  try {
+    await Promise.all(group.map(p => p.ready));
+    group.forEach(p => p.child.send("go"));
+    const read = () => {
+      const value = readBoundedJson(path);
+      assert.equal(value.untouched, 42);
+      assert.match(value.model, /^p\/(?:start|[0-3]-\d+)$/);
+    };
+    do { read(); await new Promise(resolve => setImmediate(resolve)); } while (group.some(p => p.child.exitCode === null && !p.child.signalCode));
+    assert.deepEqual(await Promise.all(group.map(p => p.exit)), Array(n).fill([0, null]));
+  } finally {
+    for (const p of group) if (p.child.exitCode === null && !p.child.signalCode) p.child.kill();
+    await Promise.allSettled(group.map(p => p.exit));
+  }
   assert.match(readBoundedJson(path).model, /^p\/[0-3]-19$/);
   assert.deepEqual(fs.readdirSync(dirname(path)), [basename(path)]);
 });
