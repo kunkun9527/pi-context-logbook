@@ -85,3 +85,22 @@ test("replay skips Pi's system message entry at the start of a session", async (
   assert.ok(replay);
   assert.match(replay.table, /^#2 @2 user .*\n#3 @3 assistant .*\n#4 @4 user /);
 });
+
+test("capture failure or image bypass never dispatches a throwing main stream twice", () => {
+  for (const mode of ["text", "outbound-image", "raw-image-in-scope"]) {
+    const tracker = captureRequests();
+    const failure = Error("synchronous host failure");
+    let calls = 0;
+    const runtime = { streamSimple() { calls++; throw failure; } };
+    const branch = [message(1, "user", "original")];
+    if (mode !== "text") branch[0].message.content.push({ type: "image", data: "AA==", mimeType: "image/png" });
+    const ctx = { model, modelRegistry: { runtime, streamSimple: runtime.streamSimple }, sessionManager: { getSessionId: () => "s", getBranch: () => branch } };
+    tracker.start(ctx);
+    tracker.mark(ctx);
+    const context = { messages: mode === "raw-image-in-scope" ? [message(1, "user", "original").message] : [branch[0].message] };
+    assert.throws(() => runtime.streamSimple(model, context, { sessionId: "s", onPayload: p => p }), e => e === failure);
+    assert.equal(calls, 1, mode);
+    if (mode !== "text") assert.equal(tracker.rejectReason(), mode);
+    tracker.close();
+  }
+});

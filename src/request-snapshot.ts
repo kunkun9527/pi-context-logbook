@@ -181,6 +181,7 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
         }
         const onPayload = options.onPayload;
         let snapshot: Omit<RequestSnapshot, "time"> | undefined;
+        let bypass = false;
         try {
           const { signal: _signal, ...rest } = options;
           // Keep callbacks as functions; copy all data options (not just the
@@ -194,32 +195,33 @@ export function captureRequests(live?: () => unknown, imagePolicy?: () => unknow
           const policy = imagePolicy?.();
           if (policy !== false && context.messages.some(hasImage)) {
             lastReject = "outbound-image";
-            return stream.call(this, model, context, options);
-          }
-          if (typeof policy !== "boolean" && rawImageInScope(branch)) {
+            bypass = true;
+          } else if (typeof policy !== "boolean" && rawImageInScope(branch)) {
             lastReject = "raw-image-in-scope";
-            return stream.call(this, model, context, options);
+            bypass = true;
+          } else {
+            const signature = shape(model, context, options, host());
+            snapshot = {
+              isCurrent: () => {
+                try {
+                  const active = candidate.ctx.model;
+                  if (id !== generation || !latest || !active || !sameModel(active, latest.model) ||
+                      !sameModel(model, latest.model) || candidate.ctx.sessionManager.getSessionId() !== candidate.session) return false;
+                  const current = host();
+                  return signature === shape(active, context, options, current) &&
+                    signature === shape(latest.model, latest.context, latest.options, current);
+                } catch { return false; } // A disposed host must not break transcript fallback.
+              },
+              model: structuredClone(model),
+              context: structuredClone(context),
+              options: copied,
+              session: candidate.session,
+              prefix: branch.map(entryHash),
+              anchor: candidate.anchor,
+            };
           }
-          const signature = shape(model, context, options, host());
-          snapshot = {
-            isCurrent: () => {
-              try {
-                const active = candidate.ctx.model;
-                if (id !== generation || !latest || !active || !sameModel(active, latest.model) ||
-                    !sameModel(model, latest.model) || candidate.ctx.sessionManager.getSessionId() !== candidate.session) return false;
-                const current = host();
-                return signature === shape(active, context, options, current) &&
-                  signature === shape(latest.model, latest.context, latest.options, current);
-              } catch { return false; } // A disposed host must not break transcript fallback.
-            },
-            model: structuredClone(model),
-            context: structuredClone(context),
-            options: copied,
-            session: candidate.session,
-            prefix: branch.map(entryHash),
-            anchor: candidate.anchor,
-          };
         } catch { lastReject = "clone-error"; /* exotic context/options must not prevent a main request */ }
+        if (bypass) return stream.call(this, model, context, options);
         return stream.call(this, model, context, {
           ...options,
           onPayload: async (payload, resolved) => {
