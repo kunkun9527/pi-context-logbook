@@ -168,3 +168,43 @@ test("/ctx-status reports non-default modelThinking and /ctx-settings panel expo
   assert.equal(loadConfig(cfgFile).config.modelThinking, "medium");
   assert.equal(JSON.parse(readFileSync(cfgFile, "utf8")).modelThinking, "medium");
 });
+
+test("number editor uses minutes for idle timing and the real settings command changes live state", async () => {
+  const cfgFile = join(dir, "context-logbook.json");
+  writeFileSync(cfgFile, JSON.stringify({ idleMinutes: 29, compaction: true }));
+  initTheme();
+  const commands = {}, events = {}, notices = [], statuses = [];
+  extension({
+    on(name, cb) { (events[name] ??= []).push(cb); },
+    registerTool() {},
+    registerCommand(name, def) { commands[name] = def; },
+  });
+  const ctx = {
+    hasUI: true, model: model(),
+    getContextUsage: () => ({ tokens: 0 }),
+    sessionManager: { getBranch: () => [], getSessionId: () => "s" },
+    modelRegistry: { find: () => model(), getAll: () => [model()] },
+    ui: {
+      notify: text => notices.push(text), setStatus: (_key, text) => statuses.push(text),
+      async custom(factory) {
+        const comp = factory({ requestRender() {} }, { fg: (_c, t) => t, bold: t => t }, {}, () => {});
+        // Idle minutes is the sixth row (index 5).
+        for (let i = 0; i < 5; i++) comp.handleInput("\x1b[B");
+        comp.handleInput("\r");
+        assert.match(comp.render(120).join("\n"), /Minutes \(1–240\)/);
+        comp.handleInput("\x1b"); // close numeric editor
+        for (let i = 0; i < 5; i++) comp.handleInput("\x1b[A");
+        comp.handleInput("\r"); // toggle live compaction
+      },
+    },
+  };
+  await commands["ctx-settings"].handler("", ctx);
+  assert.equal(loadConfig(cfgFile).config.compaction, false);
+  assert.equal(statuses.at(-1), "compaction off");
+  const { parseTokens } = await import("../src/panel.ts");
+  assert.deepEqual(parseTokens(" 20k ", "triggerTokens"), { value: 20000 });
+  assert.deepEqual(parseTokens("2.5K", "keepRecentTokens"), { value: 2500 });
+  assert.match(parseTokens("bad", "idleMinutes").error, /minutes/i);
+  assert.match(parseTokens("241", "idleMinutes").error, /Range/);
+  assert.deepEqual(parseTokens("29", "idleMinutes"), { value: 29 });
+});
