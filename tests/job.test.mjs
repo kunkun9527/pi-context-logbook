@@ -143,3 +143,12 @@ test("the SDK carries stream termination as an error message without an HTTP sta
     assert.equal(failureKind(result.errorMessage), "transient");
   }
 });
+
+test("explicit authentication failures take precedence over status-like body text", () => {
+  assert.equal(failureKind({ status: 401, message: "login timed out" }), "error");
+  assert.equal(failureKind({ status: 403, message: "denied: 429" }), "error");
+  assert.equal(failureKind({ status: 403, message: "context window" }), "error");
+  assert.equal(failureKind({ status: 400, message: "context length exceeded" }), "window");
+  assert.equal(failureKind({ status: 429, message: "denied" }), "transient");
+  assert.equal(failureKind({ status: 200, message: "stream disconnected before completion" }), "transient");
+});

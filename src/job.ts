@@ -78,17 +78,19 @@ export function failureKind(err: unknown): Failure {
   if (e?.name === "AbortError") return "aborted";
   // Classify locally; never put the provider's message or payload on an event.
   const reason = typeof err === "string" ? err : typeof e?.message === "string" ? e.message : "";
-  if (/context[_ ]length[_ ]exceeded|context (window|limit)|prompt (is )?too long|too many input tokens/i.test(reason)) return "window";
   const status = e?.status ?? 0;
-  if ([408, 429, 500, 502, 503, 504].includes(status) ||
-      /^(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/.test(e?.code ?? "") ||
-      /\b(?:408|429|50[0234]|rate[_ ]limit(?:ed)?|timed out|temporarily unavailable|ECONNRESET|ETIMEDOUT)\b/i.test(reason)) return "transient";
-  // Don't infer a transient transport error from the body of a known
-  // non-retryable HTTP failure such as an authentication error.
-  if (status === 0 || status === 200) {
-    const message = reason.trim().replace(STREAM_ERROR_PREFIX, "");
-    if (PREMATURE_STREAM_END.some(pattern => pattern.test(message))) return "transient";
+  const transientStatus = [408, 429, 500, 502, 503, 504].includes(status);
+  const windowError = /context[_ ]length[_ ]exceeded|context (window|limit)|prompt (is )?too long|too many input tokens/i.test(reason);
+  if (status !== 0 && status !== 200) {
+    if (transientStatus) return "transient";
+    // A provider can report an oversized request as 400 or payload too large.
+    return (status === 400 || status === 413) && windowError ? "window" : "error";
   }
+  if (windowError) return "window";
+  if (/^(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/.test(e?.code ?? "") ||
+      /\b(?:408|429|50[0234]|rate[_ ]limit(?:ed)?|timed out|temporarily unavailable|ECONNRESET|ETIMEDOUT)\b/i.test(reason)) return "transient";
+  const message = reason.trim().replace(STREAM_ERROR_PREFIX, "");
+  if (PREMATURE_STREAM_END.some(pattern => pattern.test(message))) return "transient";
   return "error";
 }
 
