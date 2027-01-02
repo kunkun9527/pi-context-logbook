@@ -47,13 +47,34 @@ export interface BudgetDetails {
   replayReject?: ReplayRejectReason;
 }
 
+const NOTES_PATHS = ["main-cache", "transcript", "transcript-fallback", "mixed"] as const;
+const USAGE_SOURCES = ["sdk_normalized"] as const;
+
+// A persisted record can come from a newer extension with additional enum
+// members. Project only understood diagnostics; never alter the stored entry.
+function understoodDetails(raw: unknown): BudgetDetails | undefined {
+  if (isBudgetDetails(raw)) return raw;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const details = { ...raw } as Record<string, unknown>;
+  const enums: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ["notesPath", NOTES_PATHS], ["usageSource", USAGE_SOURCES],
+    ["mergeDeferred", MERGE_DEFERRED_REASONS], ["catchUpDeferred", CATCH_UP_DEFERRED_REASONS],
+    ["replayReject", REPLAY_REJECT_REASONS],
+  ];
+  for (const [key, known] of enums) {
+    const value = details[key];
+    if (typeof value === "string" && !known.includes(value)) delete details[key];
+  }
+  return isBudgetDetails(details) ? details : undefined;
+}
+
 export function isBudgetDetails(d: unknown): d is BudgetDetails {
   const x = d as Partial<BudgetDetails> | undefined;
   if (!x || x.kind !== DETAILS_KIND || x.v !== 1 || !Array.isArray(x.segments) || !x.segments.length ||
       typeof x.card !== "string" || !Number.isSafeInteger(x.nextId)) return false;
   if ((x.cutoff !== undefined && !Number.isSafeInteger(x.cutoff)) ||
-      (x.notesPath !== undefined && !["main-cache", "transcript", "transcript-fallback", "mixed"].includes(x.notesPath)) ||
-      (x.usageSource !== undefined && x.usageSource !== "sdk_normalized") ||
+      (x.notesPath !== undefined && !NOTES_PATHS.includes(x.notesPath)) ||
+      (x.usageSource !== undefined && !USAGE_SOURCES.includes(x.usageSource)) ||
       (x.notesCacheRead !== undefined && (!Number.isFinite(x.notesCacheRead) || x.notesCacheRead < 0 || x.notesCacheRead > 100)) ||
       (x.notesBreakdown !== undefined && typeof x.notesBreakdown !== "string") ||
       (x.mergeDeferred !== undefined && !MERGE_DEFERRED_REASONS.includes(x.mergeDeferred)) ||
@@ -90,7 +111,7 @@ export interface BranchState {
 export function latestState(branch: SessionEntry[]): BranchState | undefined {
   const entry = getLatestCompactionEntry(branch);
   if (!entry) return undefined;
-  return { entry, details: isBudgetDetails(entry.details) ? entry.details : undefined };
+  return { entry, details: understoodDetails(entry.details) };
 }
 
 export const SUMMARY_HEADER =

@@ -53,3 +53,14 @@ test("recall does not serve stale matches after session, branch or in-place chan
   assert.match(search(branch, "walrus", 1, "s2"), /1 matches/);
   clearRecall();
 });
+
+test("future diagnostic enum values do not invalidate the trusted segment chain", () => {
+  const good = { kind: DETAILS_KIND, v: 1, segments: [{ id: 7, from: 1, to: 3, text: "notes" }], card: "card", nextId: 8 };
+  const future = { ...good, replayReject: "future-reason", mergeDeferred: "future-merge", catchUpDeferred: "future-catchup", notesPath: "future-path", usageSource: "new-source" };
+  const entry = { type: "compaction", id: "c", summary: "original", details: future };
+  const state = latestState([entry]).details;
+  assert.deepEqual(state, good);
+  assert.equal(entry.details, future, "persisted diagnostics remain untouched");
+  assert.ok(buildView([{ role: "compactionSummary", summary: "original" }], [entry], "keep").replacedSummary);
+  assert.equal(latestState([{ ...entry, details: { ...future, nextId: 999 } }]).details, undefined);
+});
