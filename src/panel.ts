@@ -43,7 +43,7 @@ export function parseTokens(text: string, id: string): { value: number } | { err
   const m = /^\s*(\d+(?:\.\d+)?)\s*([kK])?\s*$/.exec(text);
   const n = m ? Math.round(Number(m[1]) * (m[2] ? 1000 : 1)) : NaN;
   const [min, max] = NUMBER_RANGES[id]!;
-  if (!Number.isFinite(n)) return { error: "Enter a number, e.g. 200000 or 200K" };
+  if (!Number.isFinite(n)) return { error: id === "idleMinutes" ? "Enter minutes, e.g. 29" : "Enter a number, e.g. 200000 or 200K" };
   if (n < min || n > max) return { error: `Range ${k(min)}–${k(max)}` };
   return { value: n };
 }
@@ -73,7 +73,8 @@ class NumberEditor implements Component {
 
   render(width: number): string[] {
     const [min, max] = NUMBER_RANGES[this.id]!;
-    return [this.dim(`Tokens (${k(min)}–${k(max)}, 200K works) · Enter save · Esc back`), ...this.input.render(width), ...(this.error ? [this.error] : [])];
+    const label = this.id === "idleMinutes" ? `Minutes (${min}–${max})` : `Tokens (${k(min)}–${k(max)}, 200K works)`;
+    return [this.dim(`${label} · Enter save · Esc back`), ...this.input.render(width), ...(this.error ? [this.error] : [])];
   }
 
   invalidate(): void {
@@ -184,6 +185,7 @@ export async function openPanel(ctx: ExtensionCommandContext, onSaved: (cfg: Bud
           if (loaded.warnings.length) ctx.ui.notify(`[context-logbook] ${loaded.warnings.join("; ")}`, "warning");
           onSaved(cfg);
         } catch (e) {
+          list.updateValue(id, display(cfg, id as keyof BudgetConfig));
           ctx.ui.notify(`[context-logbook] Save failed: ${(e as Error).message}`, "error");
         }
         tui.requestRender();

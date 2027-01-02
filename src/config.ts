@@ -125,7 +125,9 @@ export function parseConfig(raw: unknown): ParsedConfig {
       if (typeof value === "boolean") config[key] = value;
       else warnings.push(`"${key}" must be true or false`);
     } else if (key === "model") {
-      if (typeof value === "string" && (value.trim() === "main" || value.includes("/"))) config.model = value.trim();
+      const ref = typeof value === "string" ? value.trim() : "";
+      const slash = ref.indexOf("/");
+      if (ref === "main" || (slash > 0 && ref.slice(0, slash).trim() && ref.slice(slash + 1).trim() && !ref.endsWith("/"))) config.model = ref;
       else warnings.push(`"model" must be "main" or "provider/id"`);
     } else if (key === "modelThinking") {
       if (MODEL_THINKING_LEVELS.includes(value as ModelThinkingLevel)) config.modelThinking = value as ModelThinkingLevel;
@@ -161,12 +163,13 @@ function readRaw(path: string): Record<string, unknown> {
   try {
     const parsed = readBoundedJson(path);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    throw new Error("settings are not a JSON object; repair or explicitly reset the file before saving");
   } catch (e) {
-    // Keep the existing missing/malformed-file recovery. Never replace a
-    // special file or silently discard a file we could not safely inspect.
-    if (!(e instanceof SyntaxError) && (e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    // Defaults are safe for reading, but saving them would destroy recoverable bytes.
+    if (e instanceof SyntaxError) throw new Error("invalid settings JSON; repair or explicitly reset the file before saving");
+    throw e;
   }
-  return {};
 }
 
 /** Warnings that writing this field would add (e.g. a cross-field conflict); empty when it is safe to save. */

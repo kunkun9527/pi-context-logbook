@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { DEFAULT_CONFIG, fieldWarnings, loadConfig, saveConfigField } from "../src/config.ts";
+import { DEFAULT_CONFIG, parseConfig, fieldWarnings, loadConfig, saveConfigField } from "../src/config.ts";
 import { MAX_SETTINGS_BYTES, readBoundedJson } from "../src/json-file.ts";
 
 function fixture(t) {
@@ -15,15 +15,20 @@ function fixture(t) {
   return join(dir, "settings.json");
 }
 
-test("missing settings stay quiet; malformed JSON falls back with a warning and is repairable", t => {
+test("missing settings stay quiet; malformed JSON falls back with a warning and preserves malformed bytes until explicitly repaired", t => {
   const path = fixture(t);
   assert.deepEqual(loadConfig(path), { config: DEFAULT_CONFIG, warnings: [] });
   fs.writeFileSync(path, '\uFEFF{"idleCompact":true}');
   assert.equal(loadConfig(path).config.idleCompact, true);
   assert.deepEqual(loadConfig(path).warnings, []);
-  fs.writeFileSync(path, "{");
+  const damaged = '{"idleCompact":true,}';
+  fs.writeFileSync(path, damaged);
   assert.deepEqual(loadConfig(path).config, DEFAULT_CONFIG);
   assert.match(loadConfig(path).warnings.join(" "), /invalid JSON/);
+  assert.throws(() => saveConfigField("idleCompact", true, path), /repair|reset/i);
+  assert.throws(() => fieldWarnings("idleCompact", true, path), /repair|reset/i);
+  assert.equal(fs.readFileSync(path, "utf8"), damaged);
+  fs.writeFileSync(path, "{}");
   saveConfigField("idleCompact", true, path);
   assert.equal(loadConfig(path).config.idleCompact, true);
   assert.deepEqual(loadConfig(path).warnings, []);
@@ -145,4 +150,25 @@ test("independent processes atomically publish complete snapshots without collid
   assert.deepEqual(await Promise.all(group.map(p => p.exit)), Array(n).fill([0, null]));
   assert.match(readBoundedJson(path).model, /^p\/[0-3]-19$/);
   assert.deepEqual(fs.readdirSync(dirname(path)), [basename(path)]);
+});
+
+test("non-object JSON is never silently replaced", t => {
+  const path = fixture(t);
+  for (const original of ["[]", "null", "42"]) {
+    fs.writeFileSync(path, original);
+    assert.throws(() => saveConfigField("idleCompact", true, path), /repair|reset/i);
+    assert.equal(fs.readFileSync(path, "utf8"), original);
+  }
+});
+
+test("model config requires non-empty provider and id; hard limit never precedes trigger", () => {
+  for (const model of ["/", "/m", "p/", "p/  ", " /m"]) {
+    const result = parseConfig({ model });
+    assert.equal(result.config.model, "main", model);
+    assert.match(result.warnings.join(" "), /provider\/id/);
+  }
+  assert.equal(parseConfig({ model: " p/vendor/model " }).config.model, "p/vendor/model");
+  const result = parseConfig({ triggerTokens: 40_000, hardTokens: 20_000 });
+  assert.equal(result.config.hardTokens, 40_000);
+  assert.match(result.warnings.join(" "), /hardTokens/);
 });
